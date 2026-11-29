@@ -1,1 +1,1 @@
-"""PRikshak core application package."""
+# PRikshak core application package.

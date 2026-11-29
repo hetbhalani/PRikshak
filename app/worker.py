@@ -6,11 +6,13 @@ from typing import Any, ClassVar
 from arq.connections import RedisSettings
 from dotenv import load_dotenv
 
-from app.db import complete_run, record_event_and_run
+from app.db import complete_run, record_event_and_run, upsert_repo
+from app.github import get_issue_and_comments, get_pr_files, list_repo_labels
 
 load_dotenv()
 
 
+# Build arq RedisSettings from REDIS_URL (with TLS for Upstash).
 def get_redis_settings() -> RedisSettings:
     url = os.getenv("REDIS_URL", "redis://localhost:6379/0").strip()
     if url.startswith("redis://") and "upstash.io" in url:
@@ -18,6 +20,63 @@ def get_redis_settings() -> RedisSettings:
     return RedisSettings.from_dsn(url)
 
 
+# Save newly installed repositories into Neon Postgres.
+async def _handle_install(payload: dict[str, Any]) -> dict[str, Any]:
+    installation_id = payload.get("installation", {}).get("id")
+    repos = payload.get("repositories") or payload.get("repositories_added") or []
+    saved: list[str] = []
+    for repo in repos:
+        full_name = repo.get("full_name")
+        github_id = repo.get("id")
+        if full_name and github_id:
+            await asyncio.to_thread(upsert_repo, github_id, full_name, installation_id)
+            saved.append(full_name)
+    return {"route": "install", "saved_repos": saved}
+
+
+# Fetch initial GitHub context for triage, review, index, or install jobs.
+async def _handle_event(route: str, event: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if route == "install":
+        return await _handle_install(payload)
+
+    repo = payload.get("repository", {})
+    repo_name = repo.get("full_name", "unknown")
+    repo_id = repo.get("id")
+    installation_id = payload.get("installation", {}).get("id")
+
+    if repo_id and repo_name != "unknown":
+        await asyncio.to_thread(upsert_repo, repo_id, repo_name, installation_id)
+
+    summary: dict[str, Any] = {
+        "route": route,
+        "event": event,
+        "action": payload.get("action"),
+        "repo": repo_name,
+    }
+
+    if not installation_id or repo_name == "unknown":
+        return summary
+
+    if route == "triage":
+        issue_number = payload.get("issue", {}).get("number")
+        if issue_number:
+            thread = await get_issue_and_comments(repo_name, issue_number, installation_id)
+            labels = await list_repo_labels(repo_name, installation_id)
+            summary["issue_number"] = issue_number
+            summary["title"] = thread["issue"].get("title")
+            summary["comment_count"] = len(thread["comments"])
+            summary["repo_label_count"] = len(labels)
+    elif route == "review":
+        pr_number = payload.get("pull_request", {}).get("number")
+        if pr_number:
+            files = await get_pr_files(repo_name, pr_number, installation_id)
+            summary["pr_number"] = pr_number
+            summary["changed_files"] = [f.get("filename") for f in files]
+
+    return summary
+
+
+# Process a queued GitHub webhook event in the background.
 async def process_github_event(
     ctx: dict[str, Any],
     delivery_id: str,
@@ -44,14 +103,7 @@ async def process_github_event(
         return {"status": "duplicate", "delivery_id": delivery_id}
 
     try:
-        # Next steps will plug LangGraph agents + MCP servers here.
-        result = {
-            "route": route,
-            "event": event,
-            "action": action,
-            "repo": repo_name,
-            "message": f"Processed {route} job for {repo_name}",
-        }
+        result = await _handle_event(route, event, payload)
         latency_ms = int((time.perf_counter() - start) * 1000)
         await asyncio.to_thread(complete_run, run_id, "completed", result, latency_ms)
         print(f"[worker] completed run_id={run_id} route={route} repo={repo_name} ({latency_ms}ms)")
@@ -68,8 +120,8 @@ async def process_github_event(
         raise
 
 
+# arq worker settings.
 class WorkerSettings:
-
     functions: ClassVar[list[Any]] = [process_github_event]
     redis_settings = get_redis_settings()
     poll_delay = 1.0  # Gentle polling interval for Upstash free tier

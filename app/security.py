@@ -2,6 +2,7 @@ import hashlib
 import hmac
 
 
+# Verify GitHub's X-Hub-Signature-256 HMAC header in constant time.
 def verify_github_signature(body: bytes, signature_header: str | None, secret: str) -> bool:
     if not secret or not signature_header:
         return False

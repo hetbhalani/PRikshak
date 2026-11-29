@@ -1,0 +1,266 @@
+import base64
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import jwt
+from dotenv import load_dotenv
+
+load_dotenv()
+
+GITHUB_API_BASE = "https://api.github.com"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+# Cache installation tokens in memory: {installation_id: (token, expires_at_epoch)}
+_TOKEN_CACHE: dict[int, tuple[str, float]] = {}
+
+
+# Load the GitHub App PEM private key from disk.
+def _load_private_key() -> str:
+    raw_path = os.getenv("GITHUB_PRIVATE_KEY_PATH", "").strip()
+    if not raw_path:
+        raise RuntimeError("not configured")
+
+    key_path = Path(raw_path)
+    if not key_path.is_absolute():
+        key_path = PROJECT_ROOT / key_path
+
+    if not key_path.exists():
+        raise FileNotFoundError(f"key not found: {key_path}")
+
+    return key_path.read_text(encoding="utf-8")
+
+
+# Create a short-lived RS256 JWT to authenticate as the GitHub App.
+def create_app_jwt() -> str:
+    app_id = os.getenv("GITHUB_APP_ID", "").strip()
+    if not app_id:
+        raise RuntimeError("not configured")
+
+    now = int(time.time())
+    payload = {
+        "iat": now - 60,  # Backdate 60s to tolerate minor clock drift
+        "exp": now + 540,  # Valid for 9 minutes (GitHub max is 10 minutes)
+        "iss": app_id,
+    }
+    private_key = _load_private_key()
+    return jwt.encode(payload, private_key, algorithm="RS256")
+
+
+# Send an authenticated request to the GitHub REST API.
+async def _request(
+    method: str,
+    path: str,
+    token: str,
+    *,
+    accept: str = "application/vnd.github+json",
+    params: dict[str, Any] | None = None,
+    json_body: dict[str, Any] | list[Any] | None = None,
+) -> httpx.Response:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": accept,
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    async with httpx.AsyncClient(base_url=GITHUB_API_BASE, timeout=20.0) as client:
+        response = await client.request(
+            method,
+            path,
+            headers=headers,
+            params=params,
+            json=json_body,
+        )
+        response.raise_for_status()
+        return response
+
+
+# Return metadata for the authenticated GitHub App.
+async def get_app_info() -> dict[str, Any]:
+    resp = await _request("GET", "/app", create_app_jwt())
+    return resp.json()
+
+
+# List all installations of this GitHub App.
+async def list_installations() -> list[dict[str, Any]]:
+    resp = await _request("GET", "/app/installations", create_app_jwt())
+    return resp.json()
+
+
+# Exchange the App JWT for a cached 1-hour installation access token.
+async def get_installation_token(installation_id: int) -> str:
+    cached = _TOKEN_CACHE.get(installation_id)
+    now = time.time()
+    if cached and cached[1] - 300 > now:  # Refresh 5 mins before expiry
+        return cached[0]
+
+    resp = await _request(
+        "POST",
+        f"/app/installations/{installation_id}/access_tokens",
+        create_app_jwt(),
+    )
+    data = resp.json()
+    token = data["token"]
+    # GitHub installation tokens expire in 1 hour (3600s)
+    _TOKEN_CACHE[installation_id] = (token, now + 3600)
+    return token
+
+
+# List repositories accessible to a specific installation.
+async def list_installation_repos(installation_id: int) -> list[dict[str, Any]]:
+    token = await get_installation_token(installation_id)
+    resp = await _request("GET", "/installation/repositories", token, params={"per_page": 100})
+    return resp.json().get("repositories", [])
+
+
+# Fetch raw unified diff text for a pull request.
+async def get_pr_diff(repo_full_name: str, pr_number: int, installation_id: int) -> str:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "GET",
+        f"/repos/{repo_full_name}/pulls/{pr_number}",
+        token,
+        accept="application/vnd.github.v3.diff",
+    )
+    return resp.text
+
+
+# Fetch the list of changed files and patches for a pull request.
+async def get_pr_files(
+    repo_full_name: str,
+    pr_number: int,
+    installation_id: int,
+) -> list[dict[str, Any]]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "GET",
+        f"/repos/{repo_full_name}/pulls/{pr_number}/files",
+        token,
+        params={"per_page": 100},
+    )
+    return resp.json()
+
+
+# Fetch and decode a UTF-8 file from a GitHub repository.
+async def get_file_content(
+    repo_full_name: str,
+    path: str,
+    installation_id: int,
+    *,
+    ref: str | None = None,
+) -> str:
+    token = await get_installation_token(installation_id)
+    params = {"ref": ref} if ref else None
+    resp = await _request(
+        "GET",
+        f"/repos/{repo_full_name}/contents/{path.lstrip('/')}",
+        token,
+        params=params,
+    )
+    data = resp.json()
+    if data.get("encoding") == "base64" and "content" in data:
+        return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
+    return ""
+
+
+# Fetch an issue along with its comment thread.
+async def get_issue_and_comments(
+    repo_full_name: str,
+    issue_number: int,
+    installation_id: int,
+) -> dict[str, Any]:
+    token = await get_installation_token(installation_id)
+    issue_resp = await _request("GET", f"/repos/{repo_full_name}/issues/{issue_number}", token)
+    comments_resp = await _request(
+        "GET",
+        f"/repos/{repo_full_name}/issues/{issue_number}/comments",
+        token,
+        params={"per_page": 100},
+    )
+    return {"issue": issue_resp.json(), "comments": comments_resp.json()}
+
+
+# Fetch all labels defined in a repository.
+async def list_repo_labels(repo_full_name: str, installation_id: int) -> list[dict[str, Any]]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "GET",
+        f"/repos/{repo_full_name}/labels",
+        token,
+        params={"per_page": 100},
+    )
+    return resp.json()
+
+
+# Fetch repository issues (excluding pull requests).
+async def list_repo_issues(
+    repo_full_name: str,
+    installation_id: int,
+    *,
+    state: str = "all",
+) -> list[dict[str, Any]]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "GET",
+        f"/repos/{repo_full_name}/issues",
+        token,
+        params={"state": state, "per_page": 100},
+    )
+    return [item for item in resp.json() if "pull_request" not in item]
+
+
+# Post a comment on an issue or pull request.
+async def post_issue_comment(
+    repo_full_name: str,
+    issue_number: int,
+    body: str,
+    installation_id: int,
+) -> dict[str, Any]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "POST",
+        f"/repos/{repo_full_name}/issues/{issue_number}/comments",
+        token,
+        json_body={"body": body},
+    )
+    return resp.json()
+
+
+# Apply labels to an issue or pull request.
+async def add_issue_labels(
+    repo_full_name: str,
+    issue_number: int,
+    labels: list[str],
+    installation_id: int,
+) -> list[dict[str, Any]]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "POST",
+        f"/repos/{repo_full_name}/issues/{issue_number}/labels",
+        token,
+        json_body={"labels": labels},
+    )
+    return resp.json()
+
+
+# Post a COMMENT-only pull request review with optional inline comments.
+async def post_pr_review(
+    repo_full_name: str,
+    pr_number: int,
+    body: str,
+    comments: list[dict[str, Any]],
+    installation_id: int,
+) -> dict[str, Any]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "POST",
+        f"/repos/{repo_full_name}/pulls/{pr_number}/reviews",
+        token,
+        json_body={
+            "event": "COMMENT",  # Never APPROVE/MERGE automatically
+            "body": body,
+            "comments": comments,
+        },
+    )
+    return resp.json()

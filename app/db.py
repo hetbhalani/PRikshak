@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS runs (
 """
 
 
+# Read DATABASE_URL from environment.
 def get_database_url() -> str:
     url = os.getenv("DATABASE_URL", "").strip()
     if not url:
@@ -67,6 +68,7 @@ def get_database_url() -> str:
     return url
 
 
+# Create pgvector extension and core PRikshak tables if missing.
 def init_db() -> None:
     with psycopg.connect(get_database_url()) as conn:
         with conn.cursor() as cur:
@@ -74,6 +76,27 @@ def init_db() -> None:
         conn.commit()
 
 
+# Insert or update a GitHub repository row without duplicating existing entries.
+def upsert_repo(github_id: int, full_name: str, installation_id: int | None) -> int:
+    with psycopg.connect(get_database_url()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO repos (github_id, full_name, installation_id)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (full_name) DO UPDATE
+                SET github_id = COALESCE(EXCLUDED.github_id, repos.github_id),
+                    installation_id = COALESCE(EXCLUDED.installation_id, repos.installation_id)
+                RETURNING id
+                """,
+                (github_id, full_name, installation_id),
+            )
+            repo_id = cur.fetchone()[0]
+        conn.commit()
+        return repo_id
+
+
+# Insert a webhook event (idempotent on delivery_id) and create a running run row.
 def record_event_and_run(
     delivery_id: str,
     event_type: str,
@@ -112,6 +135,7 @@ def record_event_and_run(
         return event_id, run_id
 
 
+# Update a run row with its final status, output, and latency.
 def complete_run(
     run_id: int,
     status: str,

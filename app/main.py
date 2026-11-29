@@ -22,21 +22,24 @@ SUPPORTED_ACTIONS: dict[str, set[str]] = {
 DEDUP_TTL_SECONDS = 86_400  # 24 hours
 
 
+# Return the workflow route for supported GitHub events, or None to ignore.
 def classify_event(event: str, payload: dict) -> str | None:
-    """Return the workflow route for supported GitHub events, or None to ignore."""
     if event == "push":
         return "index"
 
     action = payload.get("action")
+    if event in {"installation", "installation_repositories"} and action in {"created", "added"}:
+        return "install"
+
     if event in SUPPORTED_ACTIONS and action in SUPPORTED_ACTIONS[event]:
         return "triage" if event == "issues" else "review"
 
     return None
 
 
+# Initialize Neon DB schema and shared arq Redis pool on startup.
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    """Initialize Neon DB schema and shared arq Redis pool on startup."""
     await asyncio.to_thread(init_db)
     application.state.redis_pool = await create_pool(get_redis_settings())
     try:
