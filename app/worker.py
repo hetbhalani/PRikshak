@@ -6,8 +6,10 @@ from typing import Any, ClassVar
 from arq.connections import RedisSettings
 from dotenv import load_dotenv
 
+from app.agents.review_agent import run_pr_review
+from app.agents.triage_agent import run_triage
 from app.db import complete_run, record_event_and_run, upsert_repo
-from app.github import get_issue_and_comments, get_pr_files, list_repo_labels
+from app.github import add_issue_labels, post_issue_comment, post_pr_review
 from app.indexing.indexer import index_repository
 
 load_dotenv()
@@ -69,18 +71,29 @@ async def _handle_event(route: str, event: str, payload: dict[str, Any]) -> dict
     if route == "triage":
         issue_number = payload.get("issue", {}).get("number")
         if issue_number:
-            thread = await get_issue_and_comments(repo_name, issue_number, installation_id)
-            labels = await list_repo_labels(repo_name, installation_id)
+            triage = await run_triage(repo_name, issue_number, installation_id)
+            if triage["labels"]:
+                await add_issue_labels(repo_name, issue_number, triage["labels"], installation_id)
+            await post_issue_comment(repo_name, issue_number, triage["comment_body"], installation_id)
             summary["issue_number"] = issue_number
-            summary["title"] = thread["issue"].get("title")
-            summary["comment_count"] = len(thread["comments"])
-            summary["repo_label_count"] = len(labels)
+            summary["labels"] = triage["labels"]
+            summary["severity"] = triage["severity"]
+            summary["duplicate_of"] = triage["duplicate_of"]
+            summary["confidence"] = triage["confidence"]
     elif route == "review":
         pr_number = payload.get("pull_request", {}).get("number")
         if pr_number:
-            files = await get_pr_files(repo_name, pr_number, installation_id)
+            review = await run_pr_review(repo_name, pr_number, installation_id)
+            await post_pr_review(
+                repo_name,
+                pr_number,
+                review["review_body"],
+                review["inline_comments"],
+                installation_id,
+            )
             summary["pr_number"] = pr_number
-            summary["changed_files"] = [f.get("filename") for f in files]
+            summary["confidence"] = review["confidence"]
+            summary["inline_comments"] = len(review["inline_comments"])
     elif route == "index":
         # Re-index the repository code on every push.
         repo_db_id = await asyncio.to_thread(upsert_repo, repo_id, repo_name, installation_id)

@@ -22,6 +22,9 @@ dependencies = [
     "rank-bm25>=0.2.2",
     "google-genai>=1.0.0",
     "mcp>=1.2.0",
+    "langgraph>=0.2.0",
+    "pydantic>=2.9.0",
+    "langfuse>=2.50.0",
 ]
 
 [project.optional-dependencies]
