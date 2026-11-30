@@ -3,9 +3,9 @@ import json
 
 import psycopg
 
-from app.chunker import chunk_files
+from app.indexing.chunker import chunk_files
 from app.db import get_database_url
-from app.embeddings import embed_texts
+from app.indexing.embeddings import embed_texts
 from app.github import get_file_content, get_installation_token, _request
 
 

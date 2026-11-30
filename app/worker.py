@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 from app.db import complete_run, record_event_and_run, upsert_repo
 from app.github import get_issue_and_comments, get_pr_files, list_repo_labels
-from app.indexer import index_repository
+from app.indexing.indexer import index_repository
 
 load_dotenv()
 

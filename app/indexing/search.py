@@ -5,7 +5,7 @@ import psycopg
 from rank_bm25 import BM25Okapi
 
 from app.db import get_database_url
-from app.embeddings import embed_query
+from app.indexing.embeddings import embed_query
 
 
 # Fetch all code chunks for a repository from the database.
