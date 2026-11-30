@@ -28,7 +28,7 @@ def classify_event(event: str, payload: dict) -> str | None:
         return "index"
 
     action = payload.get("action")
-    if event in {"installation", "installation_repositories"} and action in {"created", "added"}:
+    if event in {"installation", "installation_repositories"} and action in {"created", "added", "new_permissions_accepted"}:
         return "install"
 
     if event in SUPPORTED_ACTIONS and action in SUPPORTED_ACTIONS[event]:

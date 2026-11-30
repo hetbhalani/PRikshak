@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 from app.db import complete_run, record_event_and_run, upsert_repo
 from app.github import get_issue_and_comments, get_pr_files, list_repo_labels
+from app.indexer import index_repository
 
 load_dotenv()
 
@@ -20,18 +21,26 @@ def get_redis_settings() -> RedisSettings:
     return RedisSettings.from_dsn(url)
 
 
-# Save newly installed repositories into Neon Postgres.
+# Save newly installed repositories into Neon Postgres and trigger initial indexing.
 async def _handle_install(payload: dict[str, Any]) -> dict[str, Any]:
     installation_id = payload.get("installation", {}).get("id")
     repos = payload.get("repositories") or payload.get("repositories_added") or []
     saved: list[str] = []
+    indexed: list[str] = []
     for repo in repos:
         full_name = repo.get("full_name")
         github_id = repo.get("id")
         if full_name and github_id:
-            await asyncio.to_thread(upsert_repo, github_id, full_name, installation_id)
+            repo_db_id = await asyncio.to_thread(upsert_repo, github_id, full_name, installation_id)
             saved.append(full_name)
-    return {"route": "install", "saved_repos": saved}
+            # Trigger initial indexing for each newly installed repo.
+            if installation_id:
+                try:
+                    await index_repository(full_name, repo_db_id, installation_id)
+                    indexed.append(full_name)
+                except Exception as exc:
+                    print(f"[worker] initial indexing failed for {full_name}: {exc}")
+    return {"route": "install", "saved_repos": saved, "indexed_repos": indexed}
 
 
 # Fetch initial GitHub context for triage, review, index, or install jobs.
@@ -72,6 +81,11 @@ async def _handle_event(route: str, event: str, payload: dict[str, Any]) -> dict
             files = await get_pr_files(repo_name, pr_number, installation_id)
             summary["pr_number"] = pr_number
             summary["changed_files"] = [f.get("filename") for f in files]
+    elif route == "index":
+        # Re-index the repository code on every push.
+        repo_db_id = await asyncio.to_thread(upsert_repo, repo_id, repo_name, installation_id)
+        result = await index_repository(repo_name, repo_db_id, installation_id)
+        summary.update(result)
 
     return summary
 
