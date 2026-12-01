@@ -11,7 +11,7 @@ PRikshak listens to GitHub App webhooks, indexes Python repositories at the AST 
 
 ```mermaid
 flowchart LR
-    GH["GitHub App Webhooks"] -->|"HTTPS / smee.io"| API["FastAPI /webhook<br/>(HMAC + 24h Redis Dedup)"]
+    GH["GitHub App Webhooks"] -->|"HTTPS / prikshak.duckdns.org"| API["FastAPI /webhook<br/>(HMAC + 24h Redis Dedup)"]
     API -->|"Enqueue Job"| Q["Upstash Redis + arq Worker"]
 
     Q -->|"push / install"| IDX["AST Indexer<br/>(Tree-sitter + Gemini Embeddings)"]
@@ -106,21 +106,17 @@ cp .env.example .env
 ```
 Fill in `.env` with your `DATABASE_URL`, `REDIS_URL`, `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, `GEMINI_API_KEY`, and place your GitHub App `.pem` file at `prikshak-app.pem`.
 
-### 3. Run Locally (3 Terminals)
-1. **Webhook forwarder (local dev tunnel):**
-   ```bash
-   npx smee-client -u <your-smee-channel-url> -t http://localhost:8000/webhook
-   ```
-2. **FastAPI webhook receiver:**
+### 3. Run Locally & Live Webhook
+Live webhooks are served over HTTPS via Caddy + DuckDNS at `https://prikshak.duckdns.org/webhook`. To run locally (2 terminals):
+1. **FastAPI webhook receiver:**
    ```bash
    uvicorn app.main:app --port 8000
    ```
-3. **arq background worker:**
+2. **arq background worker:**
    ```bash
    arq app.worker.WorkerSettings
    ```
-
-Install your GitHub App on a test repository, open an issue or pull request, and watch PRikshak triage and review it automatically.
+Point your DuckDNS domain / reverse proxy to `http://localhost:8000/webhook` (or deploy via Docker), install your GitHub App on a test repository, open an issue or pull request, and watch PRikshak triage and review it automatically.
 
 ---
 
