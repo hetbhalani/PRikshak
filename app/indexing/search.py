@@ -10,18 +10,17 @@ from app.indexing.embeddings import embed_query
 
 # Fetch all code chunks for a repository from the database.
 def _fetch_all_chunks(repo_id: int) -> list[dict]:
-    with psycopg.connect(get_database_url()) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
+    with psycopg.connect(get_database_url()) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
                 SELECT id, path, symbol_name, chunk_type, start_line, end_line, content
                 FROM code_chunks
                 WHERE repo_id = %s
                 ORDER BY id
                 """,
-                (repo_id,),
-            )
-            rows = cur.fetchall()
+            (repo_id,),
+        )
+        rows = cur.fetchall()
     return [
         {
             "id": r[0],
@@ -56,19 +55,18 @@ def _bm25_search(chunks: list[dict], query: str, top_k: int = 10) -> list[tuple[
 
 # Run pgvector cosine similarity search and return ranked chunk IDs with scores.
 def _vector_search(repo_id: int, query_embedding: list[float], top_k: int = 10) -> list[tuple[int, float]]:
-    with psycopg.connect(get_database_url()) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
+    with psycopg.connect(get_database_url()) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
                 SELECT id, 1 - (embedding <=> %s::vector) AS similarity
                 FROM code_chunks
                 WHERE repo_id = %s
                 ORDER BY embedding <=> %s::vector
                 LIMIT %s
                 """,
-                (json.dumps(query_embedding), repo_id, json.dumps(query_embedding), top_k),
-            )
-            return [(row[0], float(row[1])) for row in cur.fetchall()]
+            (json.dumps(query_embedding), repo_id, json.dumps(query_embedding), top_k),
+        )
+        return [(row[0], float(row[1])) for row in cur.fetchall()]
 
 
 # Merge BM25 and vector results using Reciprocal Rank Fusion (k=60).

@@ -1,9 +1,11 @@
 import os
+import time
 from pathlib import Path
 from typing import TypeVar
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel
 
@@ -20,7 +22,7 @@ _langfuse_checked = False
 
 # Return the configured Gemini model name (defaults to free-tier flash).
 def get_gemini_model() -> str:
-    return os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    return os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
 
 
 # Return a shared Gemini client instance.
@@ -77,26 +79,39 @@ def generate_structured(
     client = _get_genai_client()
     model = get_gemini_model()
 
-    response = client.models.generate_content(
-        model=model,
-        contents=user_content,
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            response_mime_type="application/json",
-            response_schema=schema,
-            temperature=0.2,
-        ),
-    )
+    for attempt in range(4):
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=user_content,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    response_mime_type="application/json",
+                    response_schema=schema,
+                    temperature=0.2,
+                ),
+            )
+            break
+        except genai_errors.ClientError as exc:
+            if exc.code == 429 and attempt < 3:
+                time.sleep(15)
+                continue
+            raise
 
     parsed = schema.model_validate_json(response.text)
 
     lf = get_langfuse()
     if lf is not None:
         try:
-            with lf.start_as_current_span(name=trace_name):
-                pass
+            with lf.start_as_current_observation(
+                name=trace_name,
+                as_type="generation",
+                model=model,
+                input=user_content[:2000],
+            ) as obs:
+                obs.update(output=response.text[:2000])
             lf.flush()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[langfuse] trace error: {exc}")
 
     return parsed

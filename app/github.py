@@ -17,11 +17,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _TOKEN_CACHE: dict[int, tuple[str, float]] = {}
 
 
-# Load the GitHub App PEM private key from disk.
+# Load the GitHub App PEM private key from env var or disk.
 def _load_private_key() -> str:
+    inline_key = os.getenv("GITHUB_PRIVATE_KEY", "").strip()
+    if inline_key:
+        return inline_key.replace("\\n", "\n")
+
     raw_path = os.getenv("GITHUB_PRIVATE_KEY_PATH", "").strip()
     if not raw_path:
-        raise RuntimeError("not configured")
+        raise RuntimeError("GITHUB_PRIVATE_KEY or GITHUB_PRIVATE_KEY_PATH is not configured")
 
     key_path = Path(raw_path)
     if not key_path.is_absolute():

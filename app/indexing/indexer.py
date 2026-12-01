@@ -3,10 +3,10 @@ import json
 
 import psycopg
 
-from app.indexing.chunker import chunk_files
 from app.db import get_database_url
+from app.github import _request, get_file_content, get_installation_token
+from app.indexing.chunker import chunk_files
 from app.indexing.embeddings import embed_texts
-from app.github import get_file_content, get_installation_token, _request
 
 
 # Fetch the file tree of a repository's default branch from GitHub.
