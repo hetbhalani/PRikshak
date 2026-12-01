@@ -41,7 +41,7 @@ jobs:
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
         run: |
           mkdir -p ~/.ssh
-          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          python3 -c 'import os, pathlib; raw = os.environ["EC2_SSH_KEY"].replace("\r\n", "\n").replace("\r", "").replace("\\n", "\n").strip() + "\n"; (pathlib.Path.home() / ".ssh" / "deploy_key").write_text(raw, encoding="utf-8")'
           chmod 600 ~/.ssh/deploy_key
           ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key "$EC2_USER@$EC2_HOST" '
             set -e
