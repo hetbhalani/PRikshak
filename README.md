@@ -1,11 +1,28 @@
-# PRikshak
+<div align="center">
+    <img src="https://github.com/hetbhalani/PRikshak/app/img/PRikshak_Cat.jpg" alt="PRikshak Banner" width="100%" />
+    
+# PRikshak 
 
-> **Autonomous GitHub Issue Triage & PR Review Agent** — built with **FastAPI**, **arq + Redis**, **Neon pgvector**, **Tree-sitter**, **MCP**, **Context Engineering**, **LangGraph**, and **Langfuse**.
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688)
+![LangGraph](https://img.shields.io/badge/LangGraph-0.2%2B-1C3C3C)
+![MCP](https://img.shields.io/badge/MCP-1.2%2B-6E56CF)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-336791)
+![Redis](https://img.shields.io/badge/Redis-arq-DC382D)
+![Tree-sitter](https://img.shields.io/badge/Tree--sitter-AST-4EAA25)
+![Docker](https://img.shields.io/badge/Docker-Ready-2496ED)
+![AWS EC2](https://img.shields.io/badge/AWS%20EC2-Deployed-FF9900)
 
+Autonomous Issue Triage • 2-Pass PR Review + Critique • Hybrid BM25 + pgvector RAG • Read-Only MCP Servers • Prompt-Injection Guardrails
 
-PRikshak listens to GitHub App webhooks, indexes Python repositories at the AST level, retrieves codebase & issue context through **read-only MCP servers**, runs **LangGraph** agents with a **2-pass Critique filter** and **safety guardrails**, and posts structured triage labels and inline PR reviews back to GitHub.
+[Architecture](#architecture) • [Overview](#overview) • [Project Structure](#project-structure) • [Quickstart](#quickstart-local-development) • [Evaluation & CI Gate](#evaluation--ci-gate)
 
----
+</div>
+
+## Overview
+
+PRikshak (*Parikshak* = Examiner) listens to GitHub App webhooks, indexes Python repositories at the AST level, retrieves codebase & issue context through **read-only MCP servers**, runs **LangGraph** agents with a **2-pass Critique filter** and **safety guardrails**, and posts structured triage labels and inline PR reviews back to GitHub.
+
 
 ## Architecture
 
@@ -31,9 +48,9 @@ flowchart LR
     REV -.->|"Traces"| LF
 ```
 
----
 
-## Overview
+
+## What it does?
 
 | Engineering Choice | Problem It Solves |
 | --- | --- |
