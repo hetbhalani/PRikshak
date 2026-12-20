@@ -1,5 +1,5 @@
 <div align="center">
-    <img src="https://github.com/hetbhalani/PRikshak/app/img/PRikshak_Cat.jpg" alt="PRikshak Banner" width="100%" />
+    <img src="https://github.com/hetbhalani/PRikshak/blob/main/app/img/PRikshak_Cat.jpg" alt="PRikshak Banner" width="100%" />
     
 # PRikshak 
 
