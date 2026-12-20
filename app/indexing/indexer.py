@@ -4,18 +4,20 @@ import json
 import psycopg
 
 from app.db import get_database_url
-from app.github import _request, get_file_content, get_installation_token
+from app.github import _request, _resolve_token, get_file_content
 from app.indexing.chunker import chunk_files
 from app.indexing.embeddings import embed_texts
+
+MAX_PYTHON_FILES = 150
 
 
 # Fetch the file tree of a repository's default branch from GitHub.
 async def _list_repo_files(
     repo_full_name: str,
-    installation_id: int,
+    installation_id: int | None = None,
     ref: str = "HEAD",
 ) -> list[dict]:
-    token = await get_installation_token(installation_id)
+    token = await _resolve_token(installation_id)
     resp = await _request(
         "GET",
         f"/repos/{repo_full_name}/git/trees/{ref}",
@@ -25,8 +27,8 @@ async def _list_repo_files(
     return resp.json().get("tree", [])
 
 
-# Filter the file tree to only Python source files (skip tests, venvs, etc).
-def _filter_python_files(tree: list[dict]) -> list[str]:
+# Filter the file tree to only Python source files (skip venvs/caches and cap total count).
+def _filter_python_files(tree: list[dict], max_files: int = MAX_PYTHON_FILES) -> list[str]:
     skip_prefixes = (".venv/", "venv/", "node_modules/", "__pycache__/", ".git/")
     paths: list[str] = []
     for item in tree:
@@ -38,6 +40,8 @@ def _filter_python_files(tree: list[dict]) -> list[str]:
         if any(path.startswith(prefix) for prefix in skip_prefixes):
             continue
         paths.append(path)
+        if len(paths) >= max_files:
+            break
     return paths
 
 
@@ -45,7 +49,7 @@ def _filter_python_files(tree: list[dict]) -> list[str]:
 async def _fetch_file_contents(
     repo_full_name: str,
     file_paths: list[str],
-    installation_id: int,
+    installation_id: int | None = None,
 ) -> dict[str, str]:
     contents: dict[str, str] = {}
     for path in file_paths:
@@ -107,11 +111,13 @@ def _mark_repo_indexed(repo_id: int) -> None:
 async def index_repository(
     repo_full_name: str,
     repo_id: int,
-    installation_id: int,
+    installation_id: int | None = None,
+    *,
+    max_files: int = MAX_PYTHON_FILES,
 ) -> dict:
     # 1. List all files in the repo.
     tree = await _list_repo_files(repo_full_name, installation_id)
-    python_files = _filter_python_files(tree)
+    python_files = _filter_python_files(tree, max_files=max_files)
 
     if not python_files:
         return {"status": "skipped", "reason": "no Python files found", "repo": repo_full_name}

@@ -1,8 +1,10 @@
 import base64
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import jwt
@@ -12,6 +14,27 @@ load_dotenv()
 
 GITHUB_API_BASE = "https://api.github.com"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_OWNER_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$")
+
+
+# Validate a public GitHub repository URL and return 'owner/repo'.
+def parse_github_repo_url(url: str) -> str:
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme != "https" or parsed.netloc.lower() != "github.com":
+        raise ValueError("Only https://github.com/<owner>/<repo> URLs are allowed")
+    if parsed.query or parsed.fragment or parsed.params:
+        raise ValueError("Repository URL must not include query parameters or fragments")
+
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) != 2:
+        raise ValueError("URL must match https://github.com/<owner>/<repo>")
+
+    owner, repo = parts[0], parts[1]
+    repo = repo.removesuffix(".git")
+    if not _OWNER_REPO_SEGMENT_RE.match(owner) or not _OWNER_REPO_SEGMENT_RE.match(repo):
+        raise ValueError("Invalid GitHub owner or repository name")
+    return f"{owner}/{repo}"
 
 # Cache installation tokens in memory: {installation_id: (token, expires_at_epoch)}
 _TOKEN_CACHE: dict[int, tuple[str, float]] = {}
@@ -53,21 +76,22 @@ def create_app_jwt() -> str:
     return jwt.encode(payload, private_key, algorithm="RS256")
 
 
-# Send an authenticated request to the GitHub REST API.
+# Send a request to the GitHub REST API (authenticated when token is provided).
 async def _request(
     method: str,
     path: str,
-    token: str,
+    token: str | None,
     *,
     accept: str = "application/vnd.github+json",
     params: dict[str, Any] | None = None,
     json_body: dict[str, Any] | list[Any] | None = None,
 ) -> httpx.Response:
     headers = {
-        "Authorization": f"Bearer {token}",
         "Accept": accept,
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     async with httpx.AsyncClient(base_url=GITHUB_API_BASE, timeout=20.0) as client:
         response = await client.request(
             method,
@@ -78,6 +102,14 @@ async def _request(
         )
         response.raise_for_status()
         return response
+
+
+# Resolve an installation token or fall back to optional GITHUB_TOKEN for public repos.
+async def _resolve_token(installation_id: int | None) -> str | None:
+    if installation_id is not None:
+        return await get_installation_token(installation_id)
+    env_token = os.getenv("GITHUB_TOKEN", "").strip()
+    return env_token or None
 
 
 # Return metadata for the authenticated GitHub App.
@@ -119,8 +151,12 @@ async def list_installation_repos(installation_id: int) -> list[dict[str, Any]]:
 
 
 # Fetch raw unified diff text for a pull request.
-async def get_pr_diff(repo_full_name: str, pr_number: int, installation_id: int) -> str:
-    token = await get_installation_token(installation_id)
+async def get_pr_diff(
+    repo_full_name: str,
+    pr_number: int,
+    installation_id: int | None = None,
+) -> str:
+    token = await _resolve_token(installation_id)
     resp = await _request(
         "GET",
         f"/repos/{repo_full_name}/pulls/{pr_number}",
@@ -134,9 +170,9 @@ async def get_pr_diff(repo_full_name: str, pr_number: int, installation_id: int)
 async def get_pr_files(
     repo_full_name: str,
     pr_number: int,
-    installation_id: int,
+    installation_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    token = await get_installation_token(installation_id)
+    token = await _resolve_token(installation_id)
     resp = await _request(
         "GET",
         f"/repos/{repo_full_name}/pulls/{pr_number}/files",
@@ -150,11 +186,11 @@ async def get_pr_files(
 async def get_file_content(
     repo_full_name: str,
     path: str,
-    installation_id: int,
+    installation_id: int | None = None,
     *,
     ref: str | None = None,
 ) -> str:
-    token = await get_installation_token(installation_id)
+    token = await _resolve_token(installation_id)
     params = {"ref": ref} if ref else None
     resp = await _request(
         "GET",
@@ -168,13 +204,39 @@ async def get_file_content(
     return ""
 
 
+# Fetch repository metadata (stars, forks, description, default branch).
+async def get_repo_info(
+    repo_full_name: str,
+    installation_id: int | None = None,
+) -> dict[str, Any]:
+    token = await _resolve_token(installation_id)
+    resp = await _request("GET", f"/repos/{repo_full_name}", token)
+    return resp.json()
+
+
+# Fetch an exact issue/PR total_count via GitHub Search API.
+async def search_issue_count(
+    repo_full_name: str,
+    qualifier: str,
+    installation_id: int | None = None,
+) -> int:
+    token = await _resolve_token(installation_id)
+    resp = await _request(
+        "GET",
+        "/search/issues",
+        token,
+        params={"q": f"repo:{repo_full_name} {qualifier}", "per_page": 1},
+    )
+    return int(resp.json().get("total_count", 0))
+
+
 # Fetch an issue along with its comment thread.
 async def get_issue_and_comments(
     repo_full_name: str,
     issue_number: int,
-    installation_id: int,
+    installation_id: int | None = None,
 ) -> dict[str, Any]:
-    token = await get_installation_token(installation_id)
+    token = await _resolve_token(installation_id)
     issue_resp = await _request("GET", f"/repos/{repo_full_name}/issues/{issue_number}", token)
     comments_resp = await _request(
         "GET",
@@ -186,8 +248,11 @@ async def get_issue_and_comments(
 
 
 # Fetch all labels defined in a repository.
-async def list_repo_labels(repo_full_name: str, installation_id: int) -> list[dict[str, Any]]:
-    token = await get_installation_token(installation_id)
+async def list_repo_labels(
+    repo_full_name: str,
+    installation_id: int | None = None,
+) -> list[dict[str, Any]]:
+    token = await _resolve_token(installation_id)
     resp = await _request(
         "GET",
         f"/repos/{repo_full_name}/labels",
@@ -200,16 +265,21 @@ async def list_repo_labels(repo_full_name: str, installation_id: int) -> list[di
 # Fetch repository issues (excluding pull requests).
 async def list_repo_issues(
     repo_full_name: str,
-    installation_id: int,
+    installation_id: int | None = None,
     *,
     state: str = "all",
+    labels: str | None = None,
+    per_page: int = 100,
 ) -> list[dict[str, Any]]:
-    token = await get_installation_token(installation_id)
+    token = await _resolve_token(installation_id)
+    params: dict[str, Any] = {"state": state, "per_page": max(1, min(per_page, 100))}
+    if labels:
+        params["labels"] = labels
     resp = await _request(
         "GET",
         f"/repos/{repo_full_name}/issues",
         token,
-        params={"state": state, "per_page": 100},
+        params=params,
     )
     return [item for item in resp.json() if "pull_request" not in item]
 

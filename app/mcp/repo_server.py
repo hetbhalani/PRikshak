@@ -45,7 +45,7 @@ async def search_code(repo_full_name: str, query: str, top_k: int = 5) -> list[d
 async def get_file(
     repo_full_name: str,
     path: str,
-    installation_id: int,
+    installation_id: int | None = None,
     ref: str | None = None,
 ) -> dict[str, Any]:
     """Fetch the full UTF-8 content of a file from a GitHub repository at an optional git ref."""
@@ -57,7 +57,11 @@ async def get_file(
 
 
 @repo_mcp.tool()
-async def get_diff(repo_full_name: str, pr_number: int, installation_id: int) -> dict[str, Any]:
+async def get_diff(
+    repo_full_name: str,
+    pr_number: int,
+    installation_id: int | None = None,
+) -> dict[str, Any]:
     """Fetch the unified diff and changed-file summary for a GitHub pull request."""
     diff_text = await get_pr_diff(repo_full_name, pr_number, installation_id)
     files = await get_pr_files(repo_full_name, pr_number, installation_id)
@@ -77,7 +81,10 @@ async def get_diff(repo_full_name: str, pr_number: int, installation_id: int) ->
 
 
 @repo_mcp.tool()
-async def get_style_rules(repo_full_name: str, installation_id: int) -> dict[str, Any]:
+async def get_style_rules(
+    repo_full_name: str,
+    installation_id: int | None = None,
+) -> dict[str, Any]:
     """Read repository lint and formatting config files (pyproject.toml, ruff.toml, .flake8, setup.cfg)."""
     found: dict[str, str] = {}
     for path in STYLE_CONFIG_FILES:

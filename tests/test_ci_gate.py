@@ -1,7 +1,11 @@
+import asyncio
 import hashlib
 import hmac
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from app.agents.guardrails import (
     ReviewFinding,
@@ -12,9 +16,12 @@ from app.agents.guardrails import (
     validate_triage_output,
 )
 from app.agents.review_agent import _extract_valid_diff_lines
+from app.github import parse_github_repo_url
 from app.indexing.chunker import chunk_python_file
+from app.indexing.indexer import _filter_python_files
 from app.indexing.search import _reciprocal_rank_fusion
 from app.main import classify_event
+from app.mcp.issues_server import get_repo_stats, list_recent_issues
 from app.security import verify_github_signature
 
 
@@ -156,3 +163,88 @@ def test_eval_dataset_schema():
     assert len(data["prs"]) == 20
     assert all("title" in item and "expected_labels" in item for item in data["issues"])
     assert all("diff" in item and "expect_findings" in item for item in data["prs"])
+
+
+# Verify GitHub URL validation allows only clean https://github.com/<owner>/<repo> links.
+def test_parse_github_repo_url():
+    assert parse_github_repo_url("https://github.com/hetbhalani/PRikshak") == "hetbhalani/PRikshak"
+    assert parse_github_repo_url("https://github.com/hetbhalani/PRikshak/") == "hetbhalani/PRikshak"
+    assert parse_github_repo_url("https://github.com/hetbhalani/PRikshak.git") == "hetbhalani/PRikshak"
+
+    bad_urls = [
+        "http://github.com/hetbhalani/PRikshak",
+        "https://gitlab.com/hetbhalani/PRikshak",
+        "https://github.com/hetbhalani/PRikshak/issues",
+        "https://github.com/hetbhalani/PRikshak?tab=readme",
+        "https://github.com/only-owner",
+    ]
+    for bad in bad_urls:
+        with pytest.raises(ValueError):
+            parse_github_repo_url(bad)
+
+
+# Verify indexer Python file filter enforces max_files cap and skips venv directories.
+def test_indexer_filter_python_files_cap():
+    tree = [
+        {"type": "blob", "path": ".venv/lib/skip.py"},
+        {"type": "blob", "path": "a.py"},
+        {"type": "blob", "path": "b.py"},
+        {"type": "blob", "path": "c.py"},
+        {"type": "blob", "path": "README.md"},
+    ]
+    assert _filter_python_files(tree, max_files=2) == ["a.py", "b.py"]
+
+
+# Verify issues-mcp get_repo_stats and list_recent_issues return exact structured fields.
+def test_issues_mcp_stats_and_recent():
+    mock_info = {
+        "description": "Demo repo",
+        "default_branch": "main",
+        "stargazers_count": 42,
+        "forks_count": 7,
+    }
+    mock_counts = {
+        "is:issue is:open": 5,
+        "is:issue is:closed": 12,
+        "is:pr is:open": 2,
+        "is:pr is:closed": 9,
+    }
+
+    async def _fake_count(_repo, qualifier, _inst_id):
+        return mock_counts[qualifier]
+
+    with (
+        patch("app.mcp.issues_server.get_repo_info", new=AsyncMock(return_value=mock_info)),
+        patch("app.mcp.issues_server.search_issue_count", new=AsyncMock(side_effect=_fake_count)),
+    ):
+        stats = asyncio.run(get_repo_stats("hetbhalani/PRikshak"))
+
+    assert stats["open_issues"] == 5
+    assert stats["closed_issues"] == 12
+    assert stats["open_prs"] == 2
+    assert stats["stars"] == 42
+
+    mock_issues = [
+        {
+            "number": 10,
+            "title": "UI bug on button",
+            "state": "open",
+            "labels": [{"name": "bug"}],
+            "created_at": "2026-12-01T00:00:00Z",
+            "html_url": "https://github.com/hetbhalani/PRikshak/issues/10",
+        },
+        {
+            "number": 9,
+            "title": "Second issue",
+            "state": "open",
+            "labels": [],
+            "created_at": "2026-11-30T00:00:00Z",
+            "html_url": "https://github.com/hetbhalani/PRikshak/issues/9",
+        },
+    ]
+    with patch("app.mcp.issues_server.list_repo_issues", new=AsyncMock(return_value=mock_issues)):
+        recent = asyncio.run(list_recent_issues("hetbhalani/PRikshak", state="open", limit=1))
+
+    assert len(recent) == 1
+    assert recent[0]["number"] == 10
+    assert recent[0]["labels"] == ["bug"]
