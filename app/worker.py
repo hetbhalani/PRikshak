@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 from app.agents.review_agent import run_pr_review
 from app.agents.triage_agent import run_triage
-from app.db import complete_run, record_event_and_run, upsert_repo
+from app.db import complete_run, record_event_and_run, update_repo_index_status, upsert_repo
 from app.github import add_issue_labels, post_issue_comment, post_pr_review
 from app.indexing.indexer import index_repository
 
@@ -147,9 +147,41 @@ async def process_github_event(
         raise
 
 
+# Index a public repository pasted into the Repo Chat UI.
+async def index_public_repo(
+    ctx: dict[str, Any],
+    repo_db_id: int,
+    repo_full_name: str,
+) -> dict[str, Any]:
+    await asyncio.to_thread(update_repo_index_status, repo_db_id, "indexing", details={"index_error": None})
+    try:
+        result = await index_repository(repo_full_name, repo_db_id, installation_id=None)
+        await asyncio.to_thread(
+            update_repo_index_status,
+            repo_db_id,
+            "ready",
+            details={
+                "files_scanned": result.get("files_scanned", 0),
+                "chunks_stored": result.get("chunks_stored", 0),
+                "index_note": result.get("reason"),
+            },
+        )
+        print(f"[worker] indexed public repo={repo_full_name} chunks={result.get('chunks_stored', 0)}")
+        return result
+    except Exception as exc:
+        await asyncio.to_thread(
+            update_repo_index_status,
+            repo_db_id,
+            "failed",
+            details={"index_error": str(exc)},
+        )
+        print(f"[worker] public indexing failed for {repo_full_name}: {exc}")
+        raise
+
+
 # arq worker settings.
 class WorkerSettings:
-    functions: ClassVar[list[Any]] = [process_github_event]
+    functions: ClassVar[list[Any]] = [process_github_event, index_public_repo]
     redis_settings = get_redis_settings()
     poll_delay = 1.0  # Gentle polling interval for Upstash free tier
     max_tries = 3

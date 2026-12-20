@@ -2,16 +2,33 @@ import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
+import httpx
 from arq import create_pool
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
-from app.db import init_db
+from app.agents.chat_agent import run_repo_chat
+from app.db import get_repo_by_id, init_db, update_repo_index_status, upsert_repo
+from app.github import get_repo_info, parse_github_repo_url
 from app.security import verify_github_signature
 from app.worker import get_redis_settings
 
 load_dotenv()
+
+STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+
+
+class IndexRepoRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=300)
+
+
+class ChatRequest(BaseModel):
+    repo_id: int = Field(ge=1)
+    question: str = Field(min_length=1, max_length=1000)
 
 # Supported GitHub events and the actions PRikshak responds to.
 SUPPORTED_ACTIONS: dict[str, set[str]] = {
@@ -54,6 +71,103 @@ app = FastAPI(title="PRikshak", lifespan=lifespan)
 @app.get("/")
 async def home():
     return {"message": "server is running"}
+
+
+@app.get("/chat")
+async def chat_ui():
+    if not STATIC_INDEX_PATH.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chat UI file not found",
+        )
+    return FileResponse(STATIC_INDEX_PATH)
+
+
+@app.post("/api/repos/index", status_code=status.HTTP_202_ACCEPTED)
+async def api_index_repo(body: IndexRepoRequest, request: Request):
+    try:
+        full_name = parse_github_repo_url(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    try:
+        info = await get_repo_info(full_name, installation_id=None)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Repository not found or is private",
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"GitHub API error: {exc.response.status_code}",
+        ) from exc
+
+    github_id = info.get("id")
+    repo_db_id = await asyncio.to_thread(upsert_repo, github_id, full_name, None)
+    await asyncio.to_thread(
+        update_repo_index_status,
+        repo_db_id,
+        "queued",
+        details={
+            "index_error": None,
+            "description": info.get("description") or "",
+            "stars": int(info.get("stargazers_count", 0)),
+            "forks": int(info.get("forks_count", 0)),
+        },
+    )
+
+    redis = request.app.state.redis_pool
+    job = await redis.enqueue_job("index_public_repo", repo_db_id, full_name)
+    return {
+        "repo_id": repo_db_id,
+        "full_name": full_name,
+        "status": "queued",
+        "job_id": job.job_id if job else None,
+        "description": info.get("description") or "",
+        "stars": int(info.get("stargazers_count", 0)),
+        "forks": int(info.get("forks_count", 0)),
+    }
+
+
+@app.get("/api/repos/{repo_id}/status")
+async def api_repo_status(repo_id: int):
+    repo = await asyncio.to_thread(get_repo_by_id, repo_id)
+    if not repo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+
+    cfg = repo["config_json"]
+    default_status = "ready" if repo["last_indexed_at"] else "queued"
+    return {
+        "repo_id": repo["id"],
+        "full_name": repo["full_name"],
+        "status": cfg.get("index_status", default_status),
+        "files_scanned": cfg.get("files_scanned", 0),
+        "chunks_stored": cfg.get("chunks_stored", 0),
+        "last_indexed_at": repo["last_indexed_at"],
+        "description": cfg.get("description", ""),
+        "stars": cfg.get("stars", 0),
+        "forks": cfg.get("forks", 0),
+        "error": cfg.get("index_error"),
+    }
+
+
+@app.post("/api/chat")
+async def api_chat(body: ChatRequest):
+    repo = await asyncio.to_thread(get_repo_by_id, body.repo_id)
+    if not repo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+
+    result = await run_repo_chat(
+        repo["full_name"],
+        body.question,
+        installation_id=repo["installation_id"],
+    )
+    return {
+        "repo_id": repo["id"],
+        "full_name": repo["full_name"],
+        **result,
+    }
 
 
 @app.post("/webhook", status_code=status.HTTP_202_ACCEPTED)

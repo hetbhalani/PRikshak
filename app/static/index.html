@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PRikshak — Chat with Any GitHub Repo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #070709;
+      --surface: #0f0f14;
+      --surface-2: #16161e;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --ink: #f5f5f7;
+      --muted: #9898a6;
+      --dim: #666675;
+      --violet: #8b5cf6;
+      --violet-2: #7c3aed;
+      --violet-text: #c4b5fd;
+      --violet-soft: rgba(139, 92, 246, 0.14);
+      --orange: #f97316;
+      --orange-text: #fdba74;
+      --orange-soft: rgba(249, 115, 22, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.12);
+      --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background: var(--bg);
+    }
+
+    /* Glass Navbar */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 62px;
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: rgba(7, 7, 9, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: baseline;
+      font-weight: 700;
+      font-size: 19px;
+      letter-spacing: -0.04em;
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .brand .dot-accent {
+      color: var(--orange);
+      margin-left: 1px;
+    }
+
+    .nav-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .pill-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .pill.ready { color: var(--green); border-color: rgba(52, 211, 153, 0.32); background: var(--green-soft); }
+    .pill.indexing, .pill.queued { color: var(--orange-text); border-color: rgba(249, 115, 22, 0.35); background: var(--orange-soft); }
+    .pill.failed { color: var(--red); border-color: rgba(248, 113, 113, 0.35); background: var(--red-soft); }
+    .pill.mcp { color: var(--orange-text); border-color: rgba(249, 115, 22, 0.3); background: var(--orange-soft); }
+
+    .btn-ghost {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-ghost.visible { display: inline-flex; }
+    .btn-ghost:hover {
+      background: var(--surface-2);
+      border-color: rgba(139, 92, 246, 0.45);
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border: 1px solid #9366f7;
+      border-radius: 8px;
+      background: var(--violet-2);
+      color: #fff;
+      font-family: var(--font-sans);
+      font-weight: 500;
+      font-size: 13.5px;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+      white-space: nowrap;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--violet);
+      border-color: #a78bfa;
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(14px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255, 255, 255, 0.18);
+      border-top-color: var(--orange);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+    }
+
+    /* VIEW 1: Minimal Centered Landing Page */
+    #landingView {
+      height: calc(100vh - 62px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px 20px 32px;
+      text-align: center;
+      overflow: hidden;
+    }
+
+    .hero {
+      max-width: 720px;
+      width: 100%;
+      animation: fadeUp 0.5s ease both;
+    }
+
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2.2rem, 5vw, 3.4rem);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.08;
+    }
+
+    .hero h1 .grad {
+      color: var(--violet-text);
+    }
+
+    .hero p {
+      margin: 0 auto 32px;
+      max-width: 540px;
+      color: var(--muted);
+      font-size: 15.5px;
+      line-height: 1.6;
+    }
+
+    /* Big Centered Repo Input Card */
+    .search-shell {
+      position: relative;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      transition: border-color 0.15s ease;
+    }
+
+    .search-shell:focus-within {
+      border-color: var(--violet);
+    }
+
+    .search-form {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 7px 7px 16px;
+      border-radius: 11px;
+      background: transparent;
+    }
+
+    .search-form svg {
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    #repoUrl {
+      flex: 1;
+      height: 46px;
+      background: transparent;
+      border: none;
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      outline: none;
+      min-width: 0;
+    }
+
+    #repoUrl::placeholder { color: var(--dim); }
+
+    #indexBtn {
+      height: 46px;
+      padding: 0 22px;
+      border-radius: 11px;
+    }
+
+    .landing-error {
+      display: none;
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--red-soft);
+      border: 1px solid rgba(248, 113, 113, 0.35);
+      color: #fca5a5;
+      font-size: 13px;
+      text-align: left;
+    }
+
+    .landing-error.visible { display: block; }
+
+    .feature-row {
+      margin-top: 40px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      text-align: left;
+    }
+
+    .feature-card {
+      padding: 22px 22px 24px;
+      background: var(--surface);
+      transition: background 0.16s ease;
+    }
+
+    .feature-card:hover {
+      background: var(--surface-2);
+    }
+
+    .feature-num {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      margin-bottom: 14px;
+      color: var(--violet-text);
+    }
+
+    .feature-card:nth-child(2) .feature-num {
+      color: var(--orange-text);
+    }
+
+    .feature-card h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .feature-card p {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    /* VIEW 2: Focused Chat Workspace */
+    #chatView {
+      display: none;
+      max-width: 880px;
+      width: 100%;
+      margin: 0 auto;
+      height: calc(100vh - 62px);
+      grid-template-rows: auto 1fr auto;
+      padding: 18px 20px 20px;
+      gap: 14px;
+    }
+
+    #chatView.active { display: grid; }
+    #landingView.hidden { display: none; }
+
+    .repo-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .repo-bar-left {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .repo-bar-title {
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--violet-text);
+      text-decoration: none;
+    }
+
+    .repo-bar-title:hover { text-decoration: underline; }
+
+    .repo-bar-desc {
+      font-size: 12px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 480px;
+    }
+
+    .repo-bar-stats {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .messages {
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      padding: 6px 2px 12px;
+      scroll-behavior: smooth;
+    }
+
+    .chat-welcome {
+      margin: auto;
+      max-width: 560px;
+      text-align: center;
+      padding: 20px 10px;
+    }
+
+    .chat-welcome h2 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .chat-welcome p {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+
+    .quick-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      text-align: left;
+    }
+
+    .quick-card {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+
+    .quick-card:hover {
+      background: var(--surface-2);
+      border-color: rgba(139, 92, 246, 0.45);
+    }
+
+    .quick-card small {
+      display: block;
+      margin-top: 3px;
+      color: var(--dim);
+      font-size: 11.5px;
+    }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      animation: fadeUp 0.25s ease both;
+    }
+
+    .msg.user { align-items: flex-end; }
+    .msg.assistant { align-items: flex-start; }
+
+    .msg-bubble {
+      max-width: 84%;
+      padding: 13px 16px;
+      border-radius: 14px;
+      font-size: 14px;
+      line-height: 1.62;
+    }
+
+    .msg.user .msg-bubble {
+      background: #1b1726;
+      border: 1px solid rgba(139, 92, 246, 0.35);
+      color: var(--ink);
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg.assistant .msg-bubble {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      border-bottom-left-radius: 4px;
+    }
+
+    .msg-bubble p { margin: 0 0 8px; }
+    .msg-bubble p:last-child { margin-bottom: 0; }
+    .msg-bubble ul { margin: 6px 0 8px; padding-left: 20px; }
+    .msg-bubble li { margin: 3px 0; }
+
+    .msg-bubble code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(249, 115, 22, 0.12);
+      color: var(--orange-text);
+    }
+
+    .msg-bubble pre {
+      background: #0a0a0e;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      margin: 8px 0;
+    }
+
+    .msg-bubble pre code {
+      background: transparent;
+      padding: 0;
+      color: var(--ink);
+    }
+
+    .msg-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 0 4px;
+    }
+
+    .cite-chip {
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--orange-soft);
+      border: 1px solid rgba(249, 115, 22, 0.3);
+      color: var(--orange-text);
+      text-decoration: none;
+    }
+
+    .cite-chip:hover { border-color: var(--orange); }
+
+    .tool-chip {
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--violet-soft);
+      border: 1px solid rgba(139, 92, 246, 0.28);
+      color: var(--violet-text);
+    }
+
+    .conf-chip {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--dim);
+      margin-left: 2px;
+    }
+
+    .chat-error {
+      display: none;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--red-soft);
+      border: 1px solid rgba(248, 113, 113, 0.3);
+      color: #fca5a5;
+      font-size: 12.5px;
+    }
+
+    .chat-error.visible { display: block; }
+
+    .composer-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .composer {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      padding: 8px 8px 8px 14px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+
+    .composer:focus-within {
+      border-color: var(--violet);
+      box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18);
+    }
+
+    #questionInput {
+      flex: 1;
+      background: transparent;
+      border: none;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      max-height: 120px;
+      padding: 7px 0;
+      resize: none;
+      outline: none;
+    }
+
+    #questionInput::placeholder { color: var(--dim); }
+
+    #sendBtn {
+      height: 38px;
+      padding: 0 18px;
+      border-radius: 10px;
+      font-size: 13.5px;
+    }
+
+    @media (max-width: 720px) {
+      .feature-row { grid-template-columns: 1fr; }
+      .quick-grid { grid-template-columns: 1fr; }
+      .search-form { flex-direction: column; padding: 10px; }
+      #repoUrl, #indexBtn { width: 100%; }
+      .msg-bubble { max-width: 96%; }
+      .pill.mcp { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar">
+    <div class="nav-left">
+      <a class="brand" href="/chat">PRikshak<span class="dot-accent">.</span></a>
+    </div>
+    <div class="nav-right">
+      <button type="button" class="btn-ghost" id="newRepoBtn">← New Repo</button>
+      <span class="pill mcp"><span class="pill-dot"></span>Read-Only MCP</span>
+    </div>
+  </header>
+
+  <!-- VIEW 1: Minimal Centered Landing -->
+  <section id="landingView">
+    <div class="hero">
+      <h1>Understand any <span class="grad">GitHub repo</span> in seconds.</h1>
+      <p>Paste a public Python repository link to index its code and query architecture, functions, exact issue counts, and open bugs—powered by read-only MCP tools.</p>
+
+      <div class="search-shell">
+        <form class="search-form" id="indexForm">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+            <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
+          </svg>
+          <input
+            type="url"
+            id="repoUrl"
+            placeholder="https://github.com/owner/repository"
+            autocomplete="off"
+            required
+          />
+          <button type="submit" class="btn-primary" id="indexBtn">Explore Repo</button>
+        </form>
+      </div>
+
+      <div class="landing-error" id="landingError" role="alert"></div>
+
+      <div class="feature-row">
+        <div class="feature-card">
+          <span class="feature-num">01 / CODE</span>
+          <h3>AST Code Search</h3>
+          <p>Indexes real Python functions &amp; classes with exact line citations.</p>
+        </div>
+        <div class="feature-card">
+          <span class="feature-num">02 / ISSUES</span>
+          <h3>Live Issues &amp; Stats</h3>
+          <p>Exact open/closed issue &amp; PR counts plus topic search across threads.</p>
+        </div>
+        <div class="feature-card">
+          <span class="feature-num">03 / SAFETY</span>
+          <h3>Strictly Read-Only</h3>
+          <p>XML-isolated context and secret redaction—zero write permissions.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 2: Focused Chat Workspace -->
+  <main id="chatView">
+    <div class="repo-bar">
+      <div class="repo-bar-left">
+        <a class="repo-bar-title" id="repoNameLink" href="#" target="_blank" rel="noopener noreferrer"></a>
+        <span class="repo-bar-desc" id="repoDesc"></span>
+      </div>
+      <div class="repo-bar-stats">
+        <span class="pill queued" id="statusPill"><span class="pill-dot"></span>queued</span>
+        <span class="pill" id="chunksPill">0 files · 0 chunks</span>
+        <span class="pill" id="starsPill">★ 0</span>
+      </div>
+    </div>
+
+    <div class="messages" id="messages">
+      <div class="chat-welcome" id="emptyState">
+        <h2>Ready to examine this repository</h2>
+        <p>Ask about code, architecture, exact issue counts, or open bugs.</p>
+        <div class="quick-grid">
+          <button type="button" class="quick-card" data-q="How many open and closed issues and PRs are there?">
+            How many issues &amp; PRs?
+            <small>Exact GitHub Search API counts</small>
+          </button>
+          <button type="button" class="quick-card" data-q="Is there any open issue talking about a bug?">
+            Any open bug issues?
+            <small>Search issue titles &amp; descriptions</small>
+          </button>
+          <button type="button" class="quick-card" data-q="Explain the overall architecture and main modules.">
+            Explain the architecture
+            <small>Hybrid BM25 + pgvector code search</small>
+          </button>
+          <button type="button" class="quick-card" data-q="Show the 5 most recent open issues.">
+            Recent open issues
+            <small>Latest repository activity</small>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="chat-error" id="chatError" role="alert"></div>
+      <form class="composer" id="chatForm">
+        <textarea
+          id="questionInput"
+          rows="1"
+          placeholder="Ask anything about this repo’s code or issues…"
+        ></textarea>
+        <button type="submit" class="btn-primary" id="sendBtn">Ask</button>
+      </form>
+    </div>
+  </main>
+
+  <script>
+    const state = {
+      repoId: null,
+      fullName: "",
+      status: "",
+      pollTimer: null,
+      busy: false,
+    };
+
+    const landingView = document.getElementById("landingView");
+    const chatView = document.getElementById("chatView");
+    const newRepoBtn = document.getElementById("newRepoBtn");
+    const indexForm = document.getElementById("indexForm");
+    const repoUrlInput = document.getElementById("repoUrl");
+    const indexBtn = document.getElementById("indexBtn");
+    const landingError = document.getElementById("landingError");
+    const chatError = document.getElementById("chatError");
+    const repoNameLink = document.getElementById("repoNameLink");
+    const repoDesc = document.getElementById("repoDesc");
+    const statusPill = document.getElementById("statusPill");
+    const chunksPill = document.getElementById("chunksPill");
+    const starsPill = document.getElementById("starsPill");
+    const messages = document.getElementById("messages");
+    const emptyState = document.getElementById("emptyState");
+    const chatForm = document.getElementById("chatForm");
+    const questionInput = document.getElementById("questionInput");
+    const sendBtn = document.getElementById("sendBtn");
+
+    function showBanner(el, msg) {
+      if (!msg) {
+        el.classList.remove("visible");
+        el.textContent = "";
+        return;
+      }
+      el.textContent = msg;
+      el.classList.add("visible");
+    }
+
+    function openChatView() {
+      landingView.classList.add("hidden");
+      chatView.classList.add("active");
+      newRepoBtn.classList.add("visible");
+      questionInput.focus();
+    }
+
+    function openLandingView() {
+      if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+      chatView.classList.remove("active");
+      landingView.classList.remove("hidden");
+      newRepoBtn.classList.remove("visible");
+      showBanner(chatError, "");
+      repoUrlInput.focus();
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderMarkdown(text) {
+      const escaped = escapeHtml(text || "");
+      const codeBlocks = [];
+      let out = escaped.replace(/```(?:\w+)?\n([\s\S]*?)```/g, (_, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre><code>${code.trimEnd()}</code></pre>`);
+        return `__CODEBLOCK_${idx}__`;
+      });
+
+      out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+      out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+
+      const lines = out.split("\n");
+      const html = [];
+      let inList = false;
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (/^[-*]\s+/.test(line)) {
+          if (!inList) { html.push("<ul>"); inList = true; }
+          html.push(`<li>${line.replace(/^[-*]\s+/, "")}</li>`);
+        } else {
+          if (inList) { html.push("</ul>"); inList = false; }
+          if (line.startsWith("__CODEBLOCK_")) {
+            html.push(line);
+          } else if (line) {
+            html.push(`<p>${line}</p>`);
+          }
+        }
+      }
+      if (inList) html.push("</ul>");
+
+      return html.join("").replace(/__CODEBLOCK_(\d+)__/g, (_, i) => codeBlocks[Number(i)]);
+    }
+
+    function buildCitationUrl(cite) {
+      const c = String(cite).trim();
+      const issueMatch = c.match(/^#(\d+)$/);
+      if (issueMatch && state.fullName) {
+        return `https://github.com/${state.fullName}/issues/${issueMatch[1]}`;
+      }
+      const fileMatch = c.match(/^([\w./-]+)(?::(\d+))?$/);
+      if (fileMatch && state.fullName) {
+        const anchor = fileMatch[2] ? `#L${fileMatch[2]}` : "";
+        return `https://github.com/${state.fullName}/blob/HEAD/${fileMatch[1]}${anchor}`;
+      }
+      return null;
+    }
+
+    function appendMessage(role, content, meta = {}) {
+      if (emptyState) emptyState.style.display = "none";
+      const wrap = document.createElement("div");
+      wrap.className = `msg ${role}`;
+
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+      if (meta.loading) {
+        bubble.innerHTML = `<span style="display:inline-flex;align-items:center;gap:9px;color:var(--muted)"><span class="spinner"></span>${escapeHtml(content)}</span>`;
+      } else {
+        bubble.innerHTML = role === "user" ? escapeHtml(content) : renderMarkdown(content);
+      }
+      wrap.appendChild(bubble);
+
+      if (role === "assistant" && !meta.loading && (meta.tools_used?.length || meta.citations?.length || typeof meta.confidence === "number")) {
+        const metaRow = document.createElement("div");
+        metaRow.className = "msg-meta";
+
+        (meta.tools_used || []).forEach((t) => {
+          const span = document.createElement("span");
+          span.className = "tool-chip";
+          span.textContent = t;
+          metaRow.appendChild(span);
+        });
+
+        (meta.citations || []).forEach((c) => {
+          const url = buildCitationUrl(c);
+          const el = document.createElement(url ? "a" : "span");
+          el.className = "cite-chip";
+          el.textContent = c;
+          if (url) {
+            el.href = url;
+            el.target = "_blank";
+            el.rel = "noopener noreferrer";
+          }
+          metaRow.appendChild(el);
+        });
+
+        if (typeof meta.confidence === "number") {
+          const conf = document.createElement("span");
+          conf.className = "conf-chip";
+          conf.textContent = `${Math.round(meta.confidence * 100)}% conf`;
+          metaRow.appendChild(conf);
+        }
+
+        wrap.appendChild(metaRow);
+      }
+
+      messages.appendChild(wrap);
+      messages.scrollTop = messages.scrollHeight;
+      return wrap;
+    }
+
+    function updateStatusUI(data) {
+      state.status = data.status || "queued";
+      repoNameLink.textContent = data.full_name;
+      repoNameLink.href = `https://github.com/${data.full_name}`;
+      repoDesc.textContent = data.description || "Public GitHub repository";
+      chunksPill.textContent = `${data.files_scanned || 0} files · ${data.chunks_stored || 0} chunks`;
+      starsPill.textContent = `★ ${data.stars || 0}`;
+
+      statusPill.className = `pill ${state.status}`;
+      statusPill.innerHTML = `<span class="pill-dot"></span>${escapeHtml(state.status)}`;
+
+      if (state.status === "failed" && data.error) {
+        showBanner(chatError, `Indexing failed: ${data.error}`);
+      }
+
+      questionInput.placeholder = state.status === "ready"
+        ? `Ask anything about ${data.full_name}…`
+        : "Indexing code… you can already ask issue & stats questions!";
+    }
+
+    async function pollStatus() {
+      if (!state.repoId) return;
+      try {
+        const res = await fetch(`/api/repos/${state.repoId}/status`);
+        if (!res.ok) return;
+        const data = await res.json();
+        updateStatusUI(data);
+        if (data.status === "ready" || data.status === "failed") {
+          clearInterval(state.pollTimer);
+          state.pollTimer = null;
+        }
+      } catch (_) {
+        // Retry on next poll
+      }
+    }
+
+    indexForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showBanner(landingError, "");
+      showBanner(chatError, "");
+      const url = repoUrlInput.value.trim();
+      if (!url) return;
+
+      indexBtn.disabled = true;
+      indexBtn.textContent = "Indexing…";
+      if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+
+      try {
+        const res = await fetch("/api/repos/index", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+
+        state.repoId = data.repo_id;
+        state.fullName = data.full_name;
+        messages.querySelectorAll(".msg").forEach((m) => m.remove());
+        if (emptyState) emptyState.style.display = "block";
+
+        updateStatusUI(data);
+        openChatView();
+        state.pollTimer = setInterval(pollStatus, 2500);
+      } catch (err) {
+        showBanner(landingError, err.message);
+      } finally {
+        indexBtn.disabled = false;
+        indexBtn.textContent = "Explore Repo";
+      }
+    });
+
+    async function askQuestion(question) {
+      if (!state.repoId || !question.trim() || state.busy) return;
+      showBanner(chatError, "");
+      state.busy = true;
+      questionInput.disabled = true;
+      sendBtn.disabled = true;
+
+      appendMessage("user", question);
+      questionInput.value = "";
+      const thinking = appendMessage("assistant", "Searching code & issues…", { loading: true });
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo_id: state.repoId, question }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+
+        thinking.remove();
+        appendMessage("assistant", data.answer, {
+          tools_used: data.tools_used,
+          citations: data.citations,
+          confidence: data.confidence,
+        });
+      } catch (err) {
+        thinking.remove();
+        showBanner(chatError, err.message);
+      } finally {
+        state.busy = false;
+        questionInput.disabled = false;
+        sendBtn.disabled = false;
+        questionInput.focus();
+      }
+    }
+
+    chatForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      askQuestion(questionInput.value);
+    });
+
+    questionInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        askQuestion(questionInput.value);
+      }
+    });
+
+    newRepoBtn.addEventListener("click", openLandingView);
+
+    document.querySelectorAll(".quick-card").forEach((card) => {
+      card.addEventListener("click", () => askQuestion(card.dataset.q));
+    });
+  </script>
+</body>
+</html>

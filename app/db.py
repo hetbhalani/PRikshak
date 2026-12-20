@@ -155,3 +155,50 @@ def complete_run(
                 (status, json.dumps(result), latency_ms, run_id),
             )
         conn.commit()
+
+
+# Fetch a repository row by internal database id.
+def get_repo_by_id(repo_id: int) -> dict[str, Any] | None:
+    with psycopg.connect(get_database_url()) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, github_id, full_name, installation_id, config_json, last_indexed_at
+            FROM repos
+            WHERE id = %s
+            """,
+            (repo_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    return {
+        "id": row[0],
+        "github_id": row[1],
+        "full_name": row[2],
+        "installation_id": row[3],
+        "config_json": row[4] or {},
+        "last_indexed_at": row[5].isoformat() if row[5] else None,
+    }
+
+
+# Merge public indexing status and stats into repos.config_json.
+def update_repo_index_status(
+    repo_id: int,
+    index_status: str,
+    *,
+    details: dict[str, Any] | None = None,
+) -> None:
+    patch: dict[str, Any] = {"index_status": index_status}
+    if details:
+        patch.update(details)
+    with psycopg.connect(get_database_url()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE repos
+                SET config_json = COALESCE(config_json, '{}'::jsonb) || %s::jsonb
+                WHERE id = %s
+                """,
+                (json.dumps(patch), repo_id),
+            )
+        conn.commit()

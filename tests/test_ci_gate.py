@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.agents.chat_agent import ChatAnswer, ChatPlan, run_repo_chat
 from app.agents.guardrails import (
     ReviewFinding,
     ReviewOutput,
@@ -20,7 +21,7 @@ from app.github import parse_github_repo_url
 from app.indexing.chunker import chunk_python_file
 from app.indexing.indexer import _filter_python_files
 from app.indexing.search import _reciprocal_rank_fusion
-from app.main import classify_event
+from app.main import STATIC_INDEX_PATH, app, classify_event
 from app.mcp.issues_server import get_repo_stats, list_recent_issues
 from app.security import verify_github_signature
 
@@ -248,3 +249,37 @@ def test_issues_mcp_stats_and_recent():
     assert len(recent) == 1
     assert recent[0]["number"] == 10
     assert recent[0]["labels"] == ["bug"]
+
+
+# Verify Repo Q&A agent runs selected read-only MCP tools and redacts secrets.
+def test_chat_agent_answer_redacts_secrets():
+    fake_plan = ChatPlan(need_repo_stats=True, need_code_search=False)
+    fake_answer = ChatAnswer(
+        answer="There are 5 open issues. Token sk-1234567890123456789012345",
+        citations=["#5", "app/main.py:59"],
+        confidence=0.91,
+    )
+    fake_stats = {"repo": "hetbhalani/PRikshak", "open_issues": 5, "closed_issues": 2}
+
+    def _fake_llm(_sys, _user, schema, **_kwargs):
+        return fake_plan if schema is ChatPlan else fake_answer
+
+    with (
+        patch("app.agents.chat_agent.generate_structured", side_effect=_fake_llm),
+        patch("app.agents.chat_agent.get_repo_stats", new=AsyncMock(return_value=fake_stats)),
+    ):
+        result = asyncio.run(run_repo_chat("hetbhalani/PRikshak", "How many open issues?"))
+
+    assert result["tools_used"] == ["repo_stats"]
+    assert "sk-" not in result["answer"]
+    assert "[REDACTED]" in result["answer"]
+    assert result["citations"] == ["#5", "app/main.py:59"]
+
+
+# Verify new chat UI file and API routes are registered on the FastAPI app.
+def test_chat_ui_and_api_routes_registered():
+    route_paths = {getattr(r, "path", "") for r in app.routes}
+    assert STATIC_INDEX_PATH.exists()
+    assert {"/chat", "/api/repos/index", "/api/repos/{repo_id}/status", "/api/chat"}.issubset(
+        route_paths
+    )
