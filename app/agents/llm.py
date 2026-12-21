@@ -19,6 +19,9 @@ _genai_client: genai.Client | None = None
 _langfuse_client = None
 _langfuse_checked = False
 
+MODEL_COOLDOWN_SECONDS = 300.0  # Skip overloaded/rate-limited models for 5 minutes
+_MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
+
 
 # Return the configured Gemini model name (defaults to free-tier flash).
 def get_gemini_model() -> str:
@@ -95,6 +98,9 @@ def generate_structured(
 
     for model_idx, model in enumerate(models_to_try):
         has_fallback = model_idx < len(models_to_try) - 1
+        if has_fallback and time.monotonic() < _MODEL_COOLDOWN_UNTIL.get(model, 0.0):
+            print(f"[llm] {model} in cooldown; skipping straight to {models_to_try[model_idx + 1]}")
+            continue
         for attempt in range(3):
             try:
                 response = client.models.generate_content(
@@ -108,6 +114,7 @@ def generate_structured(
                     ),
                 )
                 used_model = model
+                _MODEL_COOLDOWN_UNTIL.pop(model, None)
                 break
             except genai_errors.ServerError as exc:
                 last_exc = exc
@@ -115,7 +122,8 @@ def generate_structured(
                     time.sleep(2 * (attempt + 1))
                     continue
                 if exc.code in {500, 502, 503, 504} and has_fallback:
-                    print(f"[llm] {model} returned {exc.code}; falling back to {models_to_try[model_idx + 1]}")
+                    _MODEL_COOLDOWN_UNTIL[model] = time.monotonic() + MODEL_COOLDOWN_SECONDS
+                    print(f"[llm] {model} returned {exc.code}; cooling down & falling back to {models_to_try[model_idx + 1]}")
                     break
                 raise
             except genai_errors.ClientError as exc:
@@ -124,7 +132,8 @@ def generate_structured(
                     time.sleep(15)
                     continue
                 if exc.code == 429 and has_fallback:
-                    print(f"[llm] {model} rate-limited (429); falling back to {models_to_try[model_idx + 1]}")
+                    _MODEL_COOLDOWN_UNTIL[model] = time.monotonic() + MODEL_COOLDOWN_SECONDS
+                    print(f"[llm] {model} rate-limited (429); cooling down & falling back to {models_to_try[model_idx + 1]}")
                     break
                 raise
         if response is not None:

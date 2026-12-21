@@ -310,7 +310,14 @@ def test_llm_retries_and_falls_back_on_503():
         patch.object(llm, "get_langfuse", return_value=None),
         patch.object(llm.time, "sleep"),
     ):
+        llm._MODEL_COOLDOWN_UNTIL.clear()
         result = llm.generate_structured("sys", "user", ChatPlan)
+        assert result.need_repo_stats is True
+        assert calls == ["primary-model", "primary-model", "primary-model", "fallback-model"]
 
-    assert result.need_repo_stats is True
-    assert calls == ["primary-model", "primary-model", "primary-model", "fallback-model"]
+        # Next call should skip straight to fallback-model while primary is cooling down.
+        calls.clear()
+        result2 = llm.generate_structured("sys", "user", ChatPlan)
+        assert result2.need_repo_stats is True
+        assert calls == ["fallback-model"]
+        llm._MODEL_COOLDOWN_UNTIL.clear()
