@@ -283,3 +283,34 @@ def test_chat_ui_and_api_routes_registered():
     assert {"/chat", "/api/repos/index", "/api/repos/{repo_id}/status", "/api/chat"}.issubset(
         route_paths
     )
+
+
+# Verify Gemini structured calls retry 503 ServerError and fall back cleanly.
+def test_llm_retries_and_falls_back_on_503():
+    from types import SimpleNamespace
+
+    from google.genai import errors as genai_errors
+
+    from app.agents import llm
+
+    calls: list[str] = []
+
+    def _fake_generate_content(*, model, **_kwargs):
+        calls.append(model)
+        if model == "primary-model":
+            raise genai_errors.ServerError(503, {"error": {"message": "high demand", "status": "UNAVAILABLE"}})
+        return SimpleNamespace(text='{"need_repo_stats": true, "need_code_search": false}')
+
+    fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=_fake_generate_content))
+
+    with (
+        patch.object(llm, "_get_genai_client", return_value=fake_client),
+        patch.object(llm, "get_gemini_model", return_value="primary-model"),
+        patch.object(llm, "get_fallback_model", return_value="fallback-model"),
+        patch.object(llm, "get_langfuse", return_value=None),
+        patch.object(llm.time, "sleep"),
+    ):
+        result = llm.generate_structured("sys", "user", ChatPlan)
+
+    assert result.need_repo_stats is True
+    assert calls == ["primary-model", "primary-model", "primary-model", "fallback-model"]

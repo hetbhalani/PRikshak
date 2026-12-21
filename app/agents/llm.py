@@ -25,6 +25,12 @@ def get_gemini_model() -> str:
     return os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
 
 
+# Return an optional fallback Gemini model for temporary 503/429 outages.
+def get_fallback_model() -> str | None:
+    model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+    return model or None
+
+
 # Return a shared Gemini client instance.
 def _get_genai_client() -> genai.Client:
     global _genai_client
@@ -77,26 +83,55 @@ def generate_structured(
     trace_name: str = "gemini_structured",
 ) -> T:
     client = _get_genai_client()
-    model = get_gemini_model()
+    primary_model = get_gemini_model()
+    fallback_model = get_fallback_model()
+    models_to_try = [primary_model]
+    if fallback_model and fallback_model != primary_model:
+        models_to_try.append(fallback_model)
 
-    for attempt in range(4):
-        try:
-            response = client.models.generate_content(
-                model=model,
-                contents=user_content,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    temperature=0.2,
-                ),
-            )
+    response = None
+    used_model = primary_model
+    last_exc: Exception | None = None
+
+    for model_idx, model in enumerate(models_to_try):
+        has_fallback = model_idx < len(models_to_try) - 1
+        for attempt in range(3):
+            try:
+                response = client.models.generate_content(
+                    model=model,
+                    contents=user_content,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        response_mime_type="application/json",
+                        response_schema=schema,
+                        temperature=0.2,
+                    ),
+                )
+                used_model = model
+                break
+            except genai_errors.ServerError as exc:
+                last_exc = exc
+                if exc.code in {500, 502, 503, 504} and attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                if exc.code in {500, 502, 503, 504} and has_fallback:
+                    print(f"[llm] {model} returned {exc.code}; falling back to {models_to_try[model_idx + 1]}")
+                    break
+                raise
+            except genai_errors.ClientError as exc:
+                last_exc = exc
+                if exc.code == 429 and attempt < 2:
+                    time.sleep(15)
+                    continue
+                if exc.code == 429 and has_fallback:
+                    print(f"[llm] {model} rate-limited (429); falling back to {models_to_try[model_idx + 1]}")
+                    break
+                raise
+        if response is not None:
             break
-        except genai_errors.ClientError as exc:
-            if exc.code == 429 and attempt < 3:
-                time.sleep(15)
-                continue
-            raise
+
+    if response is None:
+        raise last_exc or RuntimeError("LLM generation failed with no response")
 
     parsed = schema.model_validate_json(response.text)
 
@@ -106,7 +141,7 @@ def generate_structured(
             with lf.start_as_current_observation(
                 name=trace_name,
                 as_type="generation",
-                model=model,
+                model=used_model,
                 input=user_content[:2000],
             ) as obs:
                 obs.update(output=response.text[:2000])
