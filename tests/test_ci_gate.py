@@ -321,3 +321,37 @@ def test_llm_retries_and_falls_back_on_503():
         assert result2.need_repo_stats is True
         assert calls == ["fallback-model"]
         llm._MODEL_COOLDOWN_UNTIL.clear()
+
+
+# Verify embeddings split large inputs by token budget and retry 429 with backoff.
+def test_embeddings_token_batching_and_429_retry():
+    from types import SimpleNamespace
+
+    from google.genai import errors as genai_errors
+
+    from app.indexing import embeddings
+
+    batches = embeddings._make_batches(["a" * 18_000, "b" * 18_000, "c" * 18_000])
+    assert len(batches) == 2
+
+    attempts = {"count": 0}
+
+    def _fake_embed_content(*, contents, **_kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise genai_errors.ClientError(
+                429,
+                {"error": {"message": "Quota exceeded. Please retry in 12.5s."}},
+            )
+        return SimpleNamespace(embeddings=[SimpleNamespace(values=[0.1] * 768) for _ in contents])
+
+    fake_client = SimpleNamespace(models=SimpleNamespace(embed_content=_fake_embed_content))
+    with (
+        patch.object(embeddings, "_ensure_client", return_value=fake_client),
+        patch.object(embeddings.time, "sleep") as mock_sleep,
+    ):
+        vectors = embeddings.embed_texts(["hello world"])
+
+    assert len(vectors) == 1
+    assert attempts["count"] == 2
+    mock_sleep.assert_called_once_with(14.5)
