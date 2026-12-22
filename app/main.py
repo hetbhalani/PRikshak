@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -31,6 +32,14 @@ class ChatRequest(BaseModel):
     repo_id: int = Field(ge=1)
     question: str = Field(min_length=1, max_length=1000)
 
+
+class FixRequest(BaseModel):
+    repo_id: int = Field(ge=1)
+    instruction: str = Field(min_length=5, max_length=1500)
+
+
+FIX_TRIGGER_RE = re.compile(r"@prikshak\s+fix\b", re.IGNORECASE)
+
 # Supported GitHub events and the actions PRikshak responds to.
 SUPPORTED_ACTIONS: dict[str, set[str]] = {
     "issues": {"opened", "edited", "reopened"},
@@ -48,6 +57,18 @@ def classify_event(event: str, payload: dict) -> str | None:
     action = payload.get("action")
     if event in {"installation", "installation_repositories"} and action in {"created", "added", "new_permissions_accepted"}:
         return "install"
+
+    if event == "issue_comment" and action == "created":
+        sender = payload.get("sender") or {}
+        if sender.get("type") == "Bot":
+            return None
+        issue = payload.get("issue") or {}
+        if "pull_request" in issue:
+            return None
+        comment_body = (payload.get("comment") or {}).get("body", "")
+        if FIX_TRIGGER_RE.search(comment_body):
+            return "fix"
+        return None
 
     if event in SUPPORTED_ACTIONS and action in SUPPORTED_ACTIONS[event]:
         return "triage" if event == "issues" else "review"
@@ -168,6 +189,33 @@ async def api_repo_status(repo_id: int):
         "stars": cfg.get("stars", 0),
         "forks": cfg.get("forks", 0),
         "error": cfg.get("index_error"),
+    }
+
+
+@app.post("/api/fix", status_code=status.HTTP_202_ACCEPTED)
+async def api_fix_repo(body: FixRequest, request: Request):
+    repo = await asyncio.to_thread(get_repo_by_id, body.repo_id)
+    if not repo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+
+    installation_id = repo.get("installation_id")
+    if not installation_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="PRikshak GitHub App must be installed on this repo to open Draft PRs.",
+        )
+
+    redis = request.app.state.redis_pool
+    job = await redis.enqueue_job(
+        "run_direct_fix",
+        repo["full_name"],
+        installation_id,
+        body.instruction.strip(),
+    )
+    return {
+        "status": "queued",
+        "repo": repo["full_name"],
+        "job_id": job.job_id if job else None,
     }
 
 

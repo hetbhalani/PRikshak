@@ -1,15 +1,28 @@
 import asyncio
 import os
+import tempfile
 import time
+import uuid
 from typing import Any, ClassVar
 
 from arq.connections import RedisSettings
 from dotenv import load_dotenv
 
+from app.agents.fixer_agent import run_fixer
 from app.agents.review_agent import run_pr_review
 from app.agents.triage_agent import run_triage
 from app.db import complete_run, record_event_and_run, update_repo_index_status, upsert_repo
-from app.github import add_issue_labels, post_issue_comment, post_pr_review
+from app.github import (
+    add_issue_labels,
+    create_branch,
+    download_repo_snapshot,
+    get_branch_sha,
+    get_repo_info,
+    open_draft_pr,
+    post_issue_comment,
+    post_pr_review,
+    upsert_file,
+)
 from app.indexing.indexer import index_repository
 
 load_dotenv()
@@ -45,7 +58,91 @@ async def _handle_install(payload: dict[str, Any]) -> dict[str, Any]:
     return {"route": "install", "saved_repos": saved, "indexed_repos": indexed}
 
 
-# Fetch initial GitHub context for triage, review, index, or install jobs.
+# Run the sandboxed Fixer Agent and open a Draft PR if tests pass.
+async def _handle_fix(
+    repo_name: str,
+    installation_id: int,
+    *,
+    issue_number: int | None = None,
+    instruction: str | None = None,
+) -> dict[str, Any]:
+    info = await get_repo_info(repo_name, installation_id)
+    base_branch = info.get("default_branch", "main")
+
+    with tempfile.TemporaryDirectory(prefix="prikshak_snap_") as snap_dir:
+        await download_repo_snapshot(repo_name, snap_dir, installation_id, ref=base_branch)
+        fix = await run_fixer(
+            repo_name,
+            issue_number,
+            snap_dir,
+            installation_id,
+            instruction=instruction,
+        )
+
+    if not (fix["passed"] and fix["edits"]):
+        if issue_number is not None:
+            reason = (fix["test_result"].get("stderr") or fix["test_result"].get("stdout") or "Tests did not pass.")[:800]
+            await post_issue_comment(
+                repo_name,
+                issue_number,
+                (
+                    "### PRikshak Fixer\n\n"
+                    f"Attempted `{fix['attempts']}` sandboxed fix pass(es), but could not produce a passing patch.\n\n"
+                    f"**Summary:** {fix['summary']}\n\n```\n{reason}\n```"
+                ),
+                installation_id,
+            )
+        return {"status": "failed_tests", "passed": False, "attempts": fix["attempts"], "summary": fix["summary"]}
+
+    short_id = uuid.uuid4().hex[:6]
+    branch_name = f"prikshak/fix-issue-{issue_number}" if issue_number is not None else f"prikshak/task-{short_id}"
+    base_sha = await get_branch_sha(repo_name, base_branch, installation_id)
+    await create_branch(repo_name, branch_name, base_sha, installation_id)
+
+    commit_msg = (
+        f"fix: address issue #{issue_number} (PRikshak sandbox verified)"
+        if issue_number is not None
+        else "feat: apply PRikshak sandbox-verified changes"
+    )
+    for edit in fix["edits"]:
+        await upsert_file(repo_name, edit["path"], edit["content"], commit_msg, branch_name, installation_id)
+
+    pr_title = f"Draft fix for #{issue_number}: {fix['summary'][:60]}" if issue_number is not None else f"Draft: {fix['summary'][:68]}"
+    closes_line = f"\n\nFixes #{issue_number}" if issue_number is not None else ""
+    changed_files = ", ".join(f"`{e['path']}`" for e in fix["edits"])
+    pr_body = (
+        "### PRikshak Sandboxed Fix (Draft)\n\n"
+        f"{fix['summary']}{closes_line}\n\n"
+        f"**Attempts:** `{fix['attempts']}` | **Confidence:** `{fix['confidence']:.2f}`\n"
+        f"**Files changed:** {changed_files}\n\n"
+        f"**Sandbox test output:**\n```\n{fix['test_result'].get('stdout', '')[:1200]}\n```\n\n"
+        "> _Opened as a Draft PR for human review. Never auto-merged._"
+    )
+    pr = await open_draft_pr(repo_name, pr_title, pr_body, branch_name, base_branch, installation_id)
+    pr_url = pr.get("html_url", "")
+
+    if issue_number is not None and pr_url:
+        await post_issue_comment(
+            repo_name,
+            issue_number,
+            f"### PRikshak Fixer\n\nTests passed in the Docker sandbox! Opened a Draft PR for review:\n{pr_url}",
+            installation_id,
+        )
+
+    return {"status": "draft_pr_opened", "passed": True, "branch": branch_name, "pr_url": pr_url, "attempts": fix["attempts"]}
+
+
+# Run a direct prompt-driven coding task from the /api/fix endpoint.
+async def run_direct_fix(
+    ctx: dict[str, Any],
+    repo_full_name: str,
+    installation_id: int,
+    instruction: str,
+) -> dict[str, Any]:
+    return await _handle_fix(repo_full_name, installation_id, instruction=instruction)
+
+
+# Fetch initial GitHub context for triage, review, index, install, or fix jobs.
 async def _handle_event(route: str, event: str, payload: dict[str, Any]) -> dict[str, Any]:
     if route == "install":
         return await _handle_install(payload)
@@ -94,6 +191,11 @@ async def _handle_event(route: str, event: str, payload: dict[str, Any]) -> dict
             summary["pr_number"] = pr_number
             summary["confidence"] = review["confidence"]
             summary["inline_comments"] = len(review["inline_comments"])
+    elif route == "fix":
+        issue_number = payload.get("issue", {}).get("number")
+        if issue_number:
+            fix_res = await _handle_fix(repo_name, installation_id, issue_number=issue_number)
+            summary.update(fix_res)
     elif route == "index":
         # Re-index the repository code on every push.
         repo_db_id = await asyncio.to_thread(upsert_repo, repo_id, repo_name, installation_id)
@@ -181,7 +283,7 @@ async def index_public_repo(
 
 # arq worker settings.
 class WorkerSettings:
-    functions: ClassVar[list[Any]] = [process_github_event, index_public_repo]
+    functions: ClassVar[list[Any]] = [process_github_event, index_public_repo, run_direct_fix]
     redis_settings = get_redis_settings()
-    poll_delay = 1.0  # Gentle polling interval for Upstash free tier
+    poll_delay = 1.0  # Gentle polling interval (local Redis on EC2 has unlimited requests)
     max_tries = 3

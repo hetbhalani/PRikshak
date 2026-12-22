@@ -503,3 +503,118 @@ def test_fixer_agent_retries_once_then_passes(tmp_path):
     assert res["applied_paths"] == ["calc.py"]
     assert "<previous_test_failure>" in seen_prompts[1]
     assert "AssertionError: 2 != 3" in seen_prompts[1]
+
+
+# Verify @prikshak fix trigger routes issue comments, ignores bots and PRs, and registers /api/fix.
+def test_fix_trigger_classification_and_route():
+    from app.main import classify_event
+
+    # Valid human comment on an issue
+    assert (
+        classify_event(
+            "issue_comment",
+            {
+                "action": "created",
+                "sender": {"type": "User"},
+                "issue": {"number": 5},
+                "comment": {"body": "Hey @prikshak fix this please"},
+            },
+        )
+        == "fix"
+    )
+    # Bot comment must be ignored to prevent loops
+    assert (
+        classify_event(
+            "issue_comment",
+            {
+                "action": "created",
+                "sender": {"type": "Bot"},
+                "issue": {"number": 5},
+                "comment": {"body": "@prikshak fix"},
+            },
+        )
+        is None
+    )
+    # PR comment ignored for issue-fix route
+    assert (
+        classify_event(
+            "issue_comment",
+            {
+                "action": "created",
+                "sender": {"type": "User"},
+                "issue": {"number": 5, "pull_request": {}},
+                "comment": {"body": "@prikshak fix"},
+            },
+        )
+        is None
+    )
+    # Normal comment ignored
+    assert (
+        classify_event(
+            "issue_comment",
+            {
+                "action": "created",
+                "sender": {"type": "User"},
+                "issue": {"number": 5},
+                "comment": {"body": "Thanks for looking!"},
+            },
+        )
+        is None
+    )
+    route_paths = {getattr(r, "path", "") for r in app.routes}
+    assert "/api/fix" in route_paths
+
+
+# Verify open_draft_pr always sends draft=True to GitHub API.
+def test_open_draft_pr_enforces_draft_true():
+    from types import SimpleNamespace
+
+    from app import github
+
+    captured: dict = {}
+
+    async def _fake_request(method, path, _token, *, json_body=None, **_kwargs):
+        captured["method"] = method
+        captured["path"] = path
+        captured["json"] = json_body
+        return SimpleNamespace(json=lambda: {"html_url": "https://github.com/o/r/pull/1"})
+
+    with (
+        patch.object(github, "get_installation_token", new=AsyncMock(return_value="tok")),
+        patch.object(github, "_request", side_effect=_fake_request),
+    ):
+        res = asyncio.run(github.open_draft_pr("o/r", "Draft fix", "body", "prikshak/fix-1", "main", 123))
+
+    assert res["html_url"].endswith("/pull/1")
+    assert captured["method"] == "POST"
+    assert captured["json"]["draft"] is True
+
+
+# Verify fixer agent supports direct prompt instruction mode without calling get_thread.
+def test_fixer_agent_direct_instruction_mode(tmp_path):
+    from app.agents.fixer_agent import FileEdit, FixPlan, run_fixer
+
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    with (
+        patch("app.agents.fixer_agent.get_thread", new=AsyncMock(side_effect=AssertionError("should not be called"))),
+        patch("app.agents.fixer_agent.search_code", new=AsyncMock(return_value=[])),
+        patch(
+            "app.agents.fixer_agent.generate_structured",
+            return_value=FixPlan(
+                summary="Added type check",
+                edits=[FileEdit(path="calc.py", content="def add(a, b):\n    return a + b\n")],
+                confidence=0.9,
+            ),
+        ),
+        patch(
+            "app.agents.fixer_agent.run_in_sandbox",
+            return_value={"passed": True, "exit_code": 0, "stdout": "1 passed", "stderr": "", "timed_out": False},
+        ),
+    ):
+        res = asyncio.run(
+            run_fixer("Exo-Het/PRikshak-test", None, tmp_path, instruction="Add input validation to add()")
+        )
+
+    assert res["passed"] is True
+    assert res["attempts"] == 1

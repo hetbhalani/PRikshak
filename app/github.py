@@ -318,6 +318,147 @@ async def add_issue_labels(
     return resp.json()
 
 
+# Return the HEAD commit SHA for a branch.
+async def get_branch_sha(
+    repo_full_name: str,
+    branch: str,
+    installation_id: int,
+) -> str:
+    token = await get_installation_token(installation_id)
+    resp = await _request("GET", f"/repos/{repo_full_name}/git/ref/heads/{branch}", token)
+    return resp.json()["object"]["sha"]
+
+
+# Create a new branch pointing at base_sha.
+async def create_branch(
+    repo_full_name: str,
+    branch_name: str,
+    base_sha: str,
+    installation_id: int,
+) -> dict[str, Any]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "POST",
+        f"/repos/{repo_full_name}/git/refs",
+        token,
+        json_body={"ref": f"refs/heads/{branch_name}", "sha": base_sha},
+    )
+    return resp.json()
+
+
+# Create or update a single file on a target branch using the GitHub Contents API.
+async def upsert_file(
+    repo_full_name: str,
+    path: str,
+    content: str,
+    message: str,
+    branch: str,
+    installation_id: int,
+) -> dict[str, Any]:
+    token = await get_installation_token(installation_id)
+    clean_path = path.lstrip("/")
+    existing_sha: str | None = None
+    try:
+        get_resp = await _request(
+            "GET",
+            f"/repos/{repo_full_name}/contents/{clean_path}",
+            token,
+            params={"ref": branch},
+        )
+        existing_sha = get_resp.json().get("sha")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+
+    body: dict[str, Any] = {
+        "message": message,
+        "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+        "branch": branch,
+    }
+    if existing_sha:
+        body["sha"] = existing_sha
+
+    resp = await _request(
+        "PUT",
+        f"/repos/{repo_full_name}/contents/{clean_path}",
+        token,
+        json_body=body,
+    )
+    return resp.json()
+
+
+# Open a Draft PR (hardcoded draft=True so PRikshak never opens ready-to-merge PRs).
+async def open_draft_pr(
+    repo_full_name: str,
+    title: str,
+    body: str,
+    head_branch: str,
+    base_branch: str,
+    installation_id: int,
+) -> dict[str, Any]:
+    token = await get_installation_token(installation_id)
+    resp = await _request(
+        "POST",
+        f"/repos/{repo_full_name}/pulls",
+        token,
+        json_body={
+            "title": title,
+            "body": body,
+            "head": head_branch,
+            "base": base_branch,
+            "draft": True,
+        },
+    )
+    return resp.json()
+
+
+# Download a repository's source files into dest_dir for sandboxed test runs.
+async def download_repo_snapshot(
+    repo_full_name: str,
+    dest_dir: str,
+    installation_id: int | None = None,
+    *,
+    ref: str = "HEAD",
+    max_files: int = 150,
+) -> int:
+    from pathlib import Path
+
+    token = await _resolve_token(installation_id)
+    tree_resp = await _request(
+        "GET",
+        f"/repos/{repo_full_name}/git/trees/{ref}",
+        token,
+        params={"recursive": "1"},
+    )
+    tree = tree_resp.json().get("tree", [])
+    skip_prefixes = (".venv/", "venv/", "node_modules/", "__pycache__/", ".git/")
+    allowed_names = {"pyproject.toml", "setup.cfg", "pytest.ini", "requirements.txt", "conftest.py"}
+    root = Path(dest_dir).resolve()
+    saved = 0
+
+    for item in tree:
+        if item.get("type") != "blob":
+            continue
+        rel = item.get("path", "")
+        if any(rel.startswith(p) for p in skip_prefixes):
+            continue
+        if not (rel.endswith(".py") or Path(rel).name in allowed_names):
+            continue
+        target = (root / rel).resolve()
+        if root not in target.parents:
+            continue
+        try:
+            content = await get_file_content(repo_full_name, rel, installation_id, ref=ref)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            saved += 1
+            if saved >= max_files:
+                break
+        except Exception:
+            continue
+    return saved
+
+
 # Post a COMMENT-only pull request review with optional inline comments.
 async def post_pr_review(
     repo_full_name: str,

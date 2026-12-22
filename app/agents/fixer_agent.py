@@ -30,7 +30,8 @@ class FixPlan(BaseModel):
 
 class FixerState(TypedDict, total=False):
     repo_full_name: str
-    issue_number: int
+    issue_number: int | None
+    instruction: str | None
     installation_id: int | None
     repo_dir: str
     test_cmd: list[str] | None
@@ -43,14 +44,27 @@ class FixerState(TypedDict, total=False):
     last_error: str
 
 
-# Fetch the target issue thread and relevant indexed code chunks.
+# Fetch the target issue thread (or direct prompt instruction) and relevant code chunks.
 async def _fetch_context(state: FixerState) -> dict[str, Any]:
     repo = state["repo_full_name"]
-    issue_num = state["issue_number"]
+    issue_num = state.get("issue_number")
+    instruction = (state.get("instruction") or "").strip()
     inst_id = state.get("installation_id")
 
-    thread = await get_thread(repo, issue_num, inst_id)
-    query = f"{thread.get('title', '')} {thread.get('body', '')}"[:400].strip()
+    if instruction:
+        thread: dict[str, Any] = {
+            "number": issue_num,
+            "title": "Direct user coding request",
+            "body": instruction,
+            "comments": [],
+        }
+        query = instruction[:400]
+    elif issue_num is not None:
+        thread = await get_thread(repo, issue_num, inst_id)
+        query = f"{thread.get('title', '')} {thread.get('body', '')}"[:400].strip()
+    else:
+        raise ValueError("Either issue_number or instruction is required for run_fixer.")
+
     code_context = await search_code(repo, query or "main", top_k=6)
     return {"thread": thread, "code_context": code_context, "attempt": 0}
 
@@ -185,16 +199,18 @@ _fixer_graph = _build_fixer_graph()
 # Run the sandboxed Python Fixer agent against a local repository snapshot.
 async def run_fixer(
     repo_full_name: str,
-    issue_number: int,
+    issue_number: int | None,
     repo_dir: str | Path,
     installation_id: int | None = None,
     *,
+    instruction: str | None = None,
     test_cmd: list[str] | None = None,
 ) -> dict[str, Any]:
     result = await _fixer_graph.ainvoke(
         {
             "repo_full_name": repo_full_name,
             "issue_number": issue_number,
+            "instruction": instruction,
             "installation_id": installation_id,
             "repo_dir": str(repo_dir),
             "test_cmd": test_cmd,
