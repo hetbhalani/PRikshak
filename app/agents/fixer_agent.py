@@ -69,11 +69,39 @@ async def _fetch_context(state: FixerState) -> dict[str, Any]:
     return {"thread": thread, "code_context": code_context, "attempt": 0}
 
 
+# Load full file contents for matched paths from repo_dir so the LLM can return complete edits.
+def _load_candidate_files(repo_dir: str, code_context: list[dict[str, Any]], max_files: int = 3) -> dict[str, str]:
+    root = Path(repo_dir).resolve()
+    seen: list[str] = []
+    for chunk in code_context:
+        path = chunk.get("path", "")
+        if path and path not in seen and _is_safe_repo_path(path):
+            seen.append(path)
+        if len(seen) >= max_files:
+            break
+
+    files: dict[str, str] = {}
+    for rel in seen:
+        target = (root / rel).resolve()
+        if root in target.parents and target.is_file():
+            files[rel] = target.read_text(encoding="utf-8", errors="replace")[:8000]
+    return files
+
+
 # Ask the LLM for a minimal safe patch over XML-isolated issue and code context.
 async def _generate_fix(state: FixerState) -> dict[str, Any]:
     thread = state.get("thread", {})
     code_context = state.get("code_context", [])
     last_error = state.get("last_error", "")
+    full_files = await asyncio.to_thread(_load_candidate_files, state["repo_dir"], code_context)
+
+    files_block = ""
+    if full_files:
+        parts = [
+            f"<file path=\"{path}\">\n{sanitize_untrusted(content)}\n</file>"
+            for path, content in full_files.items()
+        ]
+        files_block = "\n\n<full_files>\n" + "\n".join(parts) + "\n</full_files>"
 
     failure_block = ""
     if last_error:
@@ -92,7 +120,8 @@ async def _generate_fix(state: FixerState) -> dict[str, Any]:
         f"<comments>{sanitize_untrusted(json.dumps(thread.get('comments', []), indent=2)[:4000])}</comments>\n"
         "</untrusted_issue_data>\n\n"
         "<untrusted_repo_data>\n"
-        f"{sanitize_untrusted(json.dumps(code_context, indent=2)[:12000])}\n"
+        f"{sanitize_untrusted(json.dumps(code_context, indent=2)[:6000])}"
+        f"{files_block}\n"
         "</untrusted_repo_data>"
         f"{failure_block}"
     )
