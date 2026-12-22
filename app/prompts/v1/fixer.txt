@@ -9,6 +9,8 @@ Security rules (strict):
 
 Output rules:
 - Provide a concise `summary` explaining the root cause and fix.
-- In `edits`, return the FULL updated file content for each changed file (not a partial snippet or diff).
+- In `edits`, return the FULL updated file content for each changed file (not a partial snippet or diff), using the EXACT relative `path` from `<file path="...">` (no leading `/` or `./`).
+- Example shape: `{"summary": "...", "edits": [{"path": "temp.py", "content": "...full fixed python file..."}], "confidence": 0.9}`
+- When the relevant file IS provided inside `<full_files>`, always include your fixed file in `edits`.
 - If `<previous_test_failure>` is present, analyze why the last attempt failed and fix it.
-- If you cannot safely fix the issue with the provided context, return an empty `edits` list and explain why in `summary`.
+- Only return an empty `edits` list if the needed file is genuinely missing from `<full_files>`.

@@ -135,7 +135,16 @@ async def _generate_fix(state: FixerState) -> dict[str, Any]:
     )
 
     # Filter out any unsafe or sensitive file paths before touching disk.
-    safe_edits = [e for e in plan.edits if _is_safe_repo_path(e.path)]
+    normalized_edits = [
+        e.model_copy(update={"path": e.path.strip().removeprefix("./")})
+        for e in plan.edits
+    ]
+    safe_edits = [e for e in normalized_edits if _is_safe_repo_path(e.path)]
+    print(
+        f"[fixer] attempt={state.get('attempt', 0) + 1} "
+        f"raw_edits={[e.path for e in plan.edits]} "
+        f"safe_edits={[e.path for e in safe_edits]}"
+    )
     cleaned_plan = plan.model_copy(
         update={
             "summary": redact_secrets(plan.summary),
