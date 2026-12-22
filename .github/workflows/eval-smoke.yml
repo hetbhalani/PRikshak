@@ -51,6 +51,6 @@ jobs:
             sudo docker network create prikshak-net 2>/dev/null || true
             sudo docker network connect prikshak-net prikshak-redis 2>/dev/null || true
             sudo docker rm -f prikshak || true
-            sudo docker run -d --name prikshak --restart unless-stopped --network prikshak-net --env-file .env -p 127.0.0.1:8000:8000 prikshak
+            sudo docker run -d --name prikshak --restart unless-stopped --network prikshak-net --env-file .env -e SANDBOX_IMAGE=prikshak-sandbox:latest -v /var/run/docker.sock:/var/run/docker.sock -v /tmp:/tmp -p 127.0.0.1:8000:8000 prikshak
             sudo docker image prune -f
           '
