@@ -5,7 +5,7 @@ from typing import Any, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from app.agents.guardrails import redact_secrets
+from app.agents.guardrails import redact_secrets, sanitize_untrusted
 from app.agents.llm import generate_structured, load_prompt
 from app.mcp.issues_server import (
     get_repo_stats,
@@ -128,8 +128,8 @@ async def _fetch_context(state: ChatState) -> dict[str, Any]:
 # Answer the question over XML-isolated context and redact any leaked secrets.
 async def _answer_question(state: ChatState) -> dict[str, Any]:
     raw_context = json.dumps(state.get("context", {}), indent=2)[:18000]
-    safe_context = redact_secrets(raw_context)
-    safe_question = redact_secrets(state["question"])
+    safe_context = sanitize_untrusted(raw_context)
+    safe_question = sanitize_untrusted(state["question"])
 
     user_content = (
         f"<repository>{state['repo_full_name']}</repository>\n"

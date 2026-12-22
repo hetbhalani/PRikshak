@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import PurePosixPath
 from typing import Any
 
 import httpx
@@ -18,6 +19,29 @@ STYLE_CONFIG_FILES = (
     ".flake8",
     "setup.cfg",
 )
+
+_BLOCKED_FILENAMES = {
+    ".env",
+    ".npmrc",
+    ".pypirc",
+    "id_rsa",
+    "id_ed25519",
+    "credentials.json",
+    "secrets.json",
+}
+_BLOCKED_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+
+# Return False for path traversal, absolute paths, or common secret files.
+def _is_safe_repo_path(path: str) -> bool:
+    normalized = path.replace("\\", "/").strip()
+    if not normalized or normalized.startswith("/") or "\x00" in normalized:
+        return False
+    pure = PurePosixPath(normalized)
+    if ".." in pure.parts:
+        return False
+    name = pure.name.lower()
+    return not (name in _BLOCKED_FILENAMES or name.startswith(".env.") or name.endswith(_BLOCKED_SUFFIXES))
 
 
 # Look up the internal database repo_id for a GitHub full_name.
@@ -49,6 +73,8 @@ async def get_file(
     ref: str | None = None,
 ) -> dict[str, Any]:
     """Fetch the full UTF-8 content of a file from a GitHub repository at an optional git ref."""
+    if not _is_safe_repo_path(path):
+        return {"path": path, "error": "Blocked unsafe or sensitive file path."}
     try:
         content = await get_file_content(repo_full_name, path, installation_id, ref=ref)
         return {"path": path, "ref": ref, "content": content}

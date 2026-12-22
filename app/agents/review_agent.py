@@ -5,7 +5,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agents.guardrails import ReviewOutput, validate_review_output
+from app.agents.guardrails import ReviewOutput, sanitize_untrusted, validate_review_output
 from app.agents.llm import generate_structured, load_prompt
 from app.mcp.repo_server import get_diff, get_style_rules, search_code
 
@@ -82,13 +82,14 @@ async def _fetch_context(state: ReviewState) -> dict[str, Any]:
 
 # Pass 1: review the diff with codebase and style context.
 async def _review_pass(state: ReviewState) -> dict[str, Any]:
-    diff_text = state["diff_data"].get("diff", "")[:12000]
+    diff_text = sanitize_untrusted(state["diff_data"].get("diff", "")[:12000])
+    code_ctx = sanitize_untrusted(json.dumps(state["code_context"], indent=2))
     user_content = (
         "<style_rules>\n"
-        f"{json.dumps(state['style_rules'].get('configs', {}), indent=2)}\n"
+        f"{sanitize_untrusted(json.dumps(state['style_rules'].get('configs', {}), indent=2))}\n"
         "</style_rules>\n\n"
         "<code_context>\n"
-        f"{json.dumps(state['code_context'], indent=2)}\n"
+        f"{code_ctx}\n"
         "</code_context>\n\n"
         "<untrusted_pr_data>\n"
         f"<diff>\n{diff_text}\n</diff>\n"
@@ -111,10 +112,10 @@ async def _critique_pass(state: ReviewState) -> dict[str, Any]:
     if not draft.findings:
         return {"critiqued_review": draft}
 
-    diff_text = state["diff_data"].get("diff", "")[:12000]
+    diff_text = sanitize_untrusted(state["diff_data"].get("diff", "")[:12000])
     user_content = (
         "<style_rules>\n"
-        f"{json.dumps(state['style_rules'].get('configs', {}), indent=2)}\n"
+        f"{sanitize_untrusted(json.dumps(state['style_rules'].get('configs', {}), indent=2))}\n"
         "</style_rules>\n\n"
         "<untrusted_pr_data>\n"
         f"<diff>\n{diff_text}\n</diff>\n"

@@ -4,7 +4,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agents.guardrails import TriageOutput, validate_triage_output
+from app.agents.guardrails import TriageOutput, sanitize_untrusted, validate_triage_output
 from app.agents.llm import generate_structured, load_prompt
 from app.mcp.issues_server import get_labels, get_thread, search_similar
 
@@ -54,13 +54,13 @@ async def _analyze_issue(state: TriageState) -> dict[str, Any]:
         f"{json.dumps(labels, indent=2)}\n"
         "</available_labels>\n\n"
         "<similar_issues>\n"
-        f"{json.dumps(similar, indent=2)}\n"
+        f"{sanitize_untrusted(json.dumps(similar, indent=2))}\n"
         "</similar_issues>\n\n"
         "<untrusted_issue_data>\n"
         f"<issue_number>{thread.get('number')}</issue_number>\n"
-        f"<issue_title>{thread.get('title', '')}</issue_title>\n"
-        f"<issue_body>{thread.get('body', '')}</issue_body>\n"
-        f"<comments>{json.dumps(thread.get('comments', []), indent=2)}</comments>\n"
+        f"<issue_title>{sanitize_untrusted(str(thread.get('title', '')))}</issue_title>\n"
+        f"<issue_body>{sanitize_untrusted(str(thread.get('body', '')))}</issue_body>\n"
+        f"<comments>{sanitize_untrusted(json.dumps(thread.get('comments', []), indent=2))}</comments>\n"
         "</untrusted_issue_data>"
     )
 

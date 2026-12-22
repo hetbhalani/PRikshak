@@ -13,6 +13,11 @@ SECRET_PATTERNS = (
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*"),
 )
 
+_CLOSING_XML_TAG_RE = re.compile(
+    r"</\s*(untrusted_(?:issue|pr|repo)_data|user_question|issue_(?:title|body|number)|comments|diff)\s*>",
+    re.IGNORECASE,
+)
+
 
 class TriageOutput(BaseModel):
     labels: list[str] = Field(default_factory=list)
@@ -44,6 +49,12 @@ def redact_secrets(text: str) -> str:
     for pattern in SECRET_PATTERNS:
         cleaned = pattern.sub("[REDACTED]", cleaned)
     return cleaned
+
+
+# Redact secrets and neutralize XML breakout tags before sending untrusted text to the LLM.
+def sanitize_untrusted(text: str) -> str:
+    cleaned = redact_secrets(text)
+    return _CLOSING_XML_TAG_RE.sub(lambda m: f"&lt;/{m.group(1)}&gt;", cleaned)
 
 
 # Filter triage output: keep only valid repo labels, redact secrets, enforce confidence gate.
