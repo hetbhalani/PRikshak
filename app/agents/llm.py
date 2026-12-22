@@ -111,6 +111,7 @@ def _call_gemini_structured(
                     response_mime_type="application/json",
                     response_schema=schema,
                     temperature=0.2,
+                    max_output_tokens=4096,
                 ),
             )
             usage: dict[str, int] = {}
@@ -168,6 +169,7 @@ def _call_groq_structured(
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.2,
+            "max_tokens": 4096,
         },
         timeout=45.0,
     )
@@ -239,25 +241,31 @@ def generate_structured(
         raw_text, usage = _call_groq_structured(system_prompt, user_content, schema, groq_model)
         used_model = groq_model
         used_provider = "groq"
+        parsed = schema.model_validate_json(_clean_json_text(raw_text))
     else:
         try:
             raw_text, usage = _call_gemini_structured(
                 system_prompt, user_content, schema, gemini_model
             )
+            parsed = schema.model_validate_json(_clean_json_text(raw_text))
             _MODEL_COOLDOWN_UNTIL.pop(gemini_model, None)
         except Exception as exc:
             is_transient = (
                 isinstance(exc, genai_errors.ServerError) and exc.code in {500, 502, 503, 504}
             ) or (isinstance(exc, genai_errors.ClientError) and exc.code == 429)
-            if not (has_groq and is_transient):
+            is_bad_json = exc.__class__.__name__ == "ValidationError"
+            if not (has_groq and (is_transient or is_bad_json)):
                 raise
-            _MODEL_COOLDOWN_UNTIL[gemini_model] = time.monotonic() + MODEL_COOLDOWN_SECONDS
-            print(f"[llm] {gemini_model} failed ({exc.code}); falling back to Groq ({groq_model})")
+            if is_transient:
+                _MODEL_COOLDOWN_UNTIL[gemini_model] = time.monotonic() + MODEL_COOLDOWN_SECONDS
+                print(f"[llm] {gemini_model} failed ({exc.code}); falling back to Groq ({groq_model})")
+            else:
+                print(f"[llm] {gemini_model} returned invalid JSON; falling back to Groq ({groq_model})")
             raw_text, usage = _call_groq_structured(system_prompt, user_content, schema, groq_model)
+            parsed = schema.model_validate_json(_clean_json_text(raw_text))
             used_model = groq_model
             used_provider = "groq"
 
-    parsed = schema.model_validate_json(_clean_json_text(raw_text))
     _log_langfuse(
         trace_name=trace_name,
         model=used_model,
