@@ -24,6 +24,7 @@ STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
 
 class IndexRepoRequest(BaseModel):
     url: str = Field(min_length=1, max_length=300)
+    force: bool = False
 
 
 class ChatRequest(BaseModel):
@@ -105,6 +106,24 @@ async def api_index_repo(body: IndexRepoRequest, request: Request):
 
     github_id = info.get("id")
     repo_db_id = await asyncio.to_thread(upsert_repo, github_id, full_name, None)
+
+    # Reuse already-indexed repos
+    if not body.force:
+        existing = await asyncio.to_thread(get_repo_by_id, repo_db_id)
+        cfg = existing["config_json"] if existing else {}
+        if cfg.get("index_status") == "ready" and cfg.get("chunks_stored", 0) > 0:
+            return {
+                "repo_id": repo_db_id,
+                "full_name": full_name,
+                "status": "ready",
+                "cached": True,
+                "files_scanned": cfg.get("files_scanned", 0),
+                "chunks_stored": cfg.get("chunks_stored", 0),
+                "description": info.get("description") or cfg.get("description", ""),
+                "stars": int(info.get("stargazers_count", cfg.get("stars", 0))),
+                "forks": int(info.get("forks_count", cfg.get("forks", 0))),
+            }
+
     await asyncio.to_thread(
         update_repo_index_status,
         repo_db_id,

@@ -123,5 +123,56 @@ async def get_style_rules(
     return {"repo": repo_full_name, "configs": found}
 
 
+@repo_mcp.tool()
+async def get_symbol_refs(
+    repo_full_name: str,
+    symbol: str,
+    top_k: int = 8,
+) -> list[dict[str, Any]]:
+    """Find where a Python function, class, or identifier is defined or referenced in the indexed repository."""
+    name = symbol.strip()
+    if not name:
+        return [{"error": "Symbol name cannot be empty."}]
+
+    repo_id = await asyncio.to_thread(_get_repo_id, repo_full_name)
+    if repo_id is None:
+        return [{"error": f"Repository '{repo_full_name}' is not indexed yet."}]
+
+    limit = max(1, min(top_k, 15))
+    like_pattern = f"%{name}%"
+
+    def _query_refs() -> list[dict[str, Any]]:
+        with psycopg.connect(get_database_url()) as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT path, symbol_name, chunk_type, start_line, end_line, content
+                FROM code_chunks
+                WHERE repo_id = %s
+                  AND (symbol_name = %s OR content ILIKE %s)
+                ORDER BY (symbol_name = %s) DESC, path ASC, start_line ASC
+                LIMIT %s
+                """,
+                (repo_id, name, like_pattern, name, limit),
+            )
+            rows = cur.fetchall()
+        return [
+            {
+                "path": row[0],
+                "symbol_name": row[1],
+                "chunk_type": row[2],
+                "start_line": row[3],
+                "end_line": row[4],
+                "is_definition": row[1] == name,
+                "snippet": row[5][:600],
+            }
+            for row in rows
+        ]
+
+    refs = await asyncio.to_thread(_query_refs)
+    if not refs:
+        return [{"info": f"No references to '{name}' found in '{repo_full_name}'."}]
+    return refs
+
+
 if __name__ == "__main__":
     repo_mcp.run()

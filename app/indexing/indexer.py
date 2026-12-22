@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 
 import psycopg
@@ -27,9 +28,10 @@ async def _list_repo_files(
     return resp.json().get("tree", [])
 
 
-# Filter the file tree to only Python source files (skip venvs/caches and cap total count).
+# Filter the file tree to only high-signal Python source files (skip venvs/generated files and cap count).
 def _filter_python_files(tree: list[dict], max_files: int = MAX_PYTHON_FILES) -> list[str]:
-    skip_prefixes = (".venv/", "venv/", "node_modules/", "__pycache__/", ".git/")
+    skip_prefixes = (".venv/", "venv/", "node_modules/", "__pycache__/", ".git/", "migrations/")
+    skip_suffixes = ("_pb2.py", "_pb2_grpc.py", ".min.py")
     paths: list[str] = []
     for item in tree:
         if item.get("type") != "blob":
@@ -37,12 +39,27 @@ def _filter_python_files(tree: list[dict], max_files: int = MAX_PYTHON_FILES) ->
         path = item.get("path", "")
         if not path.endswith(".py"):
             continue
-        if any(path.startswith(prefix) for prefix in skip_prefixes):
+        if any(path.startswith(prefix) for prefix in skip_prefixes) or "/migrations/" in path:
+            continue
+        if path.endswith(skip_suffixes):
             continue
         paths.append(path)
         if len(paths) >= max_files:
             break
     return paths
+
+
+# Drop duplicate chunks with identical normalized content before embedding.
+def _dedupe_chunks(chunks: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    unique: list[dict] = []
+    for chunk in chunks:
+        digest = hashlib.sha256(chunk.get("content", "").strip().encode("utf-8")).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        unique.append(chunk)
+    return unique
 
 
 # Download the content of multiple Python files from a repository.
@@ -128,8 +145,8 @@ async def index_repository(
     if not file_contents:
         return {"status": "skipped", "reason": "no readable Python files", "repo": repo_full_name}
 
-    # 3. Parse into AST chunks with tree-sitter.
-    chunks = chunk_files(file_contents)
+    # 3. Parse into AST chunks with tree-sitter and deduplicate identical content.
+    chunks = _dedupe_chunks(chunk_files(file_contents))
 
     if not chunks:
         return {"status": "skipped", "reason": "no parseable chunks", "repo": repo_full_name}

@@ -391,3 +391,38 @@ def test_repo_mcp_blocks_sensitive_paths():
     res = asyncio.run(get_file("hetbhalani/PRikshak", ".env"))
     assert "error" in res
     assert "Blocked" in res["error"]
+
+
+# Verify indexer skips generated/migration files and deduplicates identical chunks.
+def test_indexer_skips_generated_and_dedupes_chunks():
+    from app.indexing.indexer import _dedupe_chunks, _filter_python_files
+
+    tree = [
+        {"type": "blob", "path": "app/main.py"},
+        {"type": "blob", "path": "app/proto/events_pb2.py"},
+        {"type": "blob", "path": "app/proto/events_pb2_grpc.py"},
+        {"type": "blob", "path": "app/db/migrations/001_init.py"},
+        {"type": "blob", "path": "migrations/002_add.py"},
+        {"type": "blob", "path": "app/static/bundle.min.py"},
+    ]
+    assert _filter_python_files(tree) == ["app/main.py"]
+
+    chunks = [
+        {"path": "a.py", "content": "def f():\n    return 1\n"},
+        {"path": "b.py", "content": "def f():\n    return 1"},
+        {"path": "c.py", "content": "def g():\n    return 2"},
+    ]
+    unique = _dedupe_chunks(chunks)
+    assert [c["path"] for c in unique] == ["a.py", "c.py"]
+
+
+# Verify repo-mcp get_symbol_refs rejects empty symbol names and returns clean error if unindexed.
+def test_repo_mcp_get_symbol_refs_guards():
+    from app.mcp.repo_server import get_symbol_refs
+
+    empty_res = asyncio.run(get_symbol_refs("hetbhalani/PRikshak", "   "))
+    assert "error" in empty_res[0]
+
+    with patch("app.mcp.repo_server._get_repo_id", return_value=None):
+        unindexed = asyncio.run(get_symbol_refs("hetbhalani/unknown", "verify_sig"))
+    assert "not indexed" in unindexed[0]["error"]
