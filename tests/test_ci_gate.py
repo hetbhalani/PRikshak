@@ -285,41 +285,43 @@ def test_chat_ui_and_api_routes_registered():
     )
 
 
-# Verify Gemini structured calls retry 503 ServerError and fall back cleanly.
-def test_llm_retries_and_falls_back_on_503():
-    from types import SimpleNamespace
-
+# Verify router tries Gemini flash-lite first, falls back to Groq Qwen on 503, and cools down.
+def test_llm_routes_gemini_to_groq_on_503_and_cooldown():
     from google.genai import errors as genai_errors
 
     from app.agents import llm
 
     calls: list[str] = []
 
-    def _fake_generate_content(*, model, **_kwargs):
-        calls.append(model)
-        if model == "primary-model":
-            raise genai_errors.ServerError(503, {"error": {"message": "high demand", "status": "UNAVAILABLE"}})
-        return SimpleNamespace(text='{"need_repo_stats": true, "need_code_search": false}')
+    def _fake_gemini(_sys, _user, _schema, model):
+        calls.append(f"gemini:{model}")
+        raise genai_errors.ServerError(503, {"error": {"message": "high demand", "status": "UNAVAILABLE"}})
 
-    fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=_fake_generate_content))
+    def _fake_groq(_sys, _user, _schema, model):
+        calls.append(f"groq:{model}")
+        return (
+            '<think>checking</think>{"need_repo_stats": true, "need_code_search": false}',
+            {"input": 10, "output": 8},
+        )
 
     with (
-        patch.object(llm, "_get_genai_client", return_value=fake_client),
-        patch.object(llm, "get_gemini_model", return_value="primary-model"),
-        patch.object(llm, "get_fallback_model", return_value="fallback-model"),
+        patch.object(llm, "_call_gemini_structured", side_effect=_fake_gemini),
+        patch.object(llm, "_call_groq_structured", side_effect=_fake_groq),
+        patch.object(llm, "_get_groq_api_key", return_value="gsk_test_key"),
+        patch.object(llm, "get_gemini_model", return_value="gemini-3.5-flash-lite"),
+        patch.object(llm, "get_groq_model", return_value="qwen/qwen3.8-27b"),
         patch.object(llm, "get_langfuse", return_value=None),
-        patch.object(llm.time, "sleep"),
     ):
         llm._MODEL_COOLDOWN_UNTIL.clear()
         result = llm.generate_structured("sys", "user", ChatPlan)
         assert result.need_repo_stats is True
-        assert calls == ["primary-model", "primary-model", "primary-model", "fallback-model"]
+        assert calls == ["gemini:gemini-3.5-flash-lite", "groq:qwen/qwen3.8-27b"]
 
-        # Next call should skip straight to fallback-model while primary is cooling down.
+        # Next call should route straight to Groq while Gemini is in cooldown.
         calls.clear()
         result2 = llm.generate_structured("sys", "user", ChatPlan)
         assert result2.need_repo_stats is True
-        assert calls == ["fallback-model"]
+        assert calls == ["groq:qwen/qwen3.8-27b"]
         llm._MODEL_COOLDOWN_UNTIL.clear()
 
 
