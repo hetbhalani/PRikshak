@@ -3,7 +3,7 @@ FROM python:3.11-slim
 WORKDIR /app
 
 # Install Docker CLI so the Fixer Agent can spawn locked-down sibling sandbox containers.
-RUN apt-get update && apt-get install -y --no-install-recommends docker.io && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends docker-cli && rm -rf /var/lib/apt/lists/* && docker --version
 
 RUN pip install --no-cache-dir --upgrade pip
 
