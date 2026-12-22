@@ -426,3 +426,80 @@ def test_repo_mcp_get_symbol_refs_guards():
     with patch("app.mcp.repo_server._get_repo_id", return_value=None):
         unindexed = asyncio.run(get_symbol_refs("hetbhalani/unknown", "verify_sig"))
     assert "not indexed" in unindexed[0]["error"]
+
+
+# Verify sandbox docker command enforces network isolation and hardened container limits.
+def test_sandbox_docker_command_safety_flags(tmp_path):
+    from app.sandbox.runner import build_docker_command
+
+    cmd = build_docker_command(tmp_path)
+    joined = " ".join(cmd)
+    assert "--rm" in cmd
+    assert "--network none" in joined
+    assert "--cap-drop ALL" in joined
+    assert "--security-opt no-new-privileges" in joined
+    assert "--read-only" in cmd
+    assert "--memory 256m" in joined
+    assert "--pids-limit 64" in joined
+    assert ":ro" in joined
+
+
+# Verify sandbox apply_file_edits blocks traversal and secret paths while allowing code edits.
+def test_sandbox_apply_file_edits_blocks_traversal(tmp_path):
+    import pytest
+
+    from app.sandbox.runner import apply_file_edits
+
+    applied = apply_file_edits(tmp_path, [{"path": "app/calc.py", "content": "x = 1\n"}])
+    assert applied == ["app/calc.py"]
+    assert (tmp_path / "app" / "calc.py").read_text(encoding="utf-8") == "x = 1\n"
+
+    for bad_path in ("../evil.py", ".env", "keys/secret.pem"):
+        with pytest.raises(ValueError):
+            apply_file_edits(tmp_path, [{"path": bad_path, "content": "bad"}])
+
+
+# Verify fixer agent retries once with test failure context and stops once sandbox passes.
+def test_fixer_agent_retries_once_then_passes(tmp_path):
+    from app.agents.fixer_agent import FileEdit, FixPlan, run_fixer
+
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    llm_calls = {"count": 0}
+    seen_prompts: list[str] = []
+
+    def _fake_llm(_sys, user_content, _schema, **_kwargs):
+        llm_calls["count"] += 1
+        seen_prompts.append(user_content)
+        if llm_calls["count"] == 1:
+            return FixPlan(
+                summary="First try",
+                edits=[FileEdit(path="calc.py", content="def add(a, b):\n    return a * b\n")],
+                confidence=0.7,
+            )
+        return FixPlan(
+            summary="Fixed subtraction to addition",
+            edits=[FileEdit(path="calc.py", content="def add(a, b):\n    return a + b\n")],
+            confidence=0.92,
+        )
+
+    sandbox_calls = {"count": 0}
+
+    def _fake_sandbox(*_args, **_kwargs):
+        sandbox_calls["count"] += 1
+        if sandbox_calls["count"] == 1:
+            return {"passed": False, "exit_code": 1, "stdout": "AssertionError: 2 != 3", "stderr": "", "timed_out": False}
+        return {"passed": True, "exit_code": 0, "stdout": "1 passed", "stderr": "", "timed_out": False}
+
+    with (
+        patch("app.agents.fixer_agent.get_thread", new=AsyncMock(return_value={"number": 7, "title": "add bug", "body": "returns wrong sum", "comments": []})),
+        patch("app.agents.fixer_agent.search_code", new=AsyncMock(return_value=[{"path": "calc.py", "content": "def add(a, b): return a - b"}])),
+        patch("app.agents.fixer_agent.generate_structured", side_effect=_fake_llm),
+        patch("app.agents.fixer_agent.run_in_sandbox", side_effect=_fake_sandbox),
+    ):
+        res = asyncio.run(run_fixer("Exo-Het/PRikshak-test", 7, tmp_path))
+
+    assert res["passed"] is True
+    assert res["attempts"] == 2
+    assert res["applied_paths"] == ["calc.py"]
+    assert "<previous_test_failure>" in seen_prompts[1]
+    assert "AssertionError: 2 != 3" in seen_prompts[1]
