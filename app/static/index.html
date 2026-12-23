@@ -914,6 +914,64 @@
       border-radius: 9px;
     }
 
+    .diff-box {
+      margin: 10px 0 4px;
+      border-radius: 9px;
+      background: #09090d;
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      padding: 10px 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .diff-line {
+      padding: 0 14px;
+      white-space: pre;
+      color: var(--ink-secondary);
+    }
+
+    .diff-line.add { background: rgba(52, 211, 153, 0.12); color: #86efac; }
+    .diff-line.del { background: rgba(248, 113, 113, 0.12); color: #fca5a5; }
+    .diff-line.hunk { color: var(--violet-text); background: rgba(139, 92, 246, 0.08); }
+    .diff-line.meta { color: var(--dim); }
+
+    .btn-open-pr {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 7px;
+      border: 1px solid var(--green-line);
+      background: var(--green-soft);
+      color: var(--green);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .btn-open-pr:hover:not(:disabled) {
+      background: rgba(52, 211, 153, 0.22);
+      border-color: var(--green);
+    }
+
+    .btn-open-pr:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .pr-link {
+      color: var(--green);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+    }
+
     @media (max-width: 720px) {
       .feature-row { grid-template-columns: 1fr; }
       .quick-grid { grid-template-columns: 1fr; }
@@ -1058,7 +1116,7 @@
         <textarea
           id="questionInput"
           rows="1"
-          placeholder="Ask anything about this repo’s code or issues…"
+          placeholder="Ask anything about this repo, or ask to fix a bug…"
         ></textarea>
         <button type="submit" class="btn-primary" id="sendBtn">Ask</button>
       </form>
@@ -1073,6 +1131,7 @@
       repoUrl: "",
       fullName: "",
       status: "",
+      canFix: false,
       pollTimer: null,
       stageTimer: null,
       clockTimer: null,
@@ -1219,6 +1278,7 @@
       out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
       out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
       out = out.replace(/(^|[^\*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+      out = out.replace(/(https:\/\/github\.com\/[^\s<]+)/g, '<a class="pr-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 
       const lines = out.split("\n");
       const html = [];
@@ -1336,8 +1396,101 @@
       return wrap;
     }
 
+    function renderDiffHtml(diffText) {
+      const box = document.createElement("div");
+      box.className = "diff-box";
+      for (const line of String(diffText || "").split("\n")) {
+        const div = document.createElement("div");
+        div.className = "diff-line";
+        if (line.startsWith("+++") || line.startsWith("---")) div.classList.add("meta");
+        else if (line.startsWith("@@")) div.classList.add("hunk");
+        else if (line.startsWith("+")) div.classList.add("add");
+        else if (line.startsWith("-")) div.classList.add("del");
+        div.textContent = line;
+        box.appendChild(div);
+      }
+      return box;
+    }
+
+    function appendFixPreview(result) {
+      if (emptyState) emptyState.style.display = "none";
+      const wrap = document.createElement("div");
+      wrap.className = "msg assistant";
+
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+      const statusTitle = result.passed
+        ? "### Proposed Fix (Sandbox Tests Passed)"
+        : "### Proposed Fix (Sandbox Tests Failed)";
+      bubble.innerHTML = renderMarkdown(`${statusTitle}\n\n${result.summary || ""}`);
+      if (result.diff) {
+        bubble.appendChild(renderDiffHtml(result.diff));
+      }
+      wrap.appendChild(bubble);
+
+      const metaRow = document.createElement("div");
+      metaRow.className = "msg-meta";
+      ["fixer_agent", "sandbox"].forEach((t) => {
+        const chip = document.createElement("span");
+        chip.className = "tool-chip";
+        chip.textContent = t;
+        metaRow.appendChild(chip);
+      });
+      if (typeof result.confidence === "number") {
+        const conf = document.createElement("span");
+        conf.className = "conf-chip";
+        conf.textContent = `${Math.round(result.confidence * 100)}%`;
+        metaRow.appendChild(conf);
+      }
+
+      if (result.edits && result.edits.length > 0 && state.canFix) {
+        const prBtn = document.createElement("button");
+        prBtn.type = "button";
+        prBtn.className = "btn-open-pr";
+        prBtn.textContent = "Open Draft PR";
+        prBtn.addEventListener("click", async () => {
+          prBtn.disabled = true;
+          prBtn.textContent = "Opening PR…";
+          try {
+            const res = await fetch("/api/fix/pr", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                repo_id: state.repoId,
+                summary: result.summary || "Sandboxed fix from /chat",
+                edits: result.edits,
+                test_output: result.test_stdout || result.test_stderr || "",
+                attempts: result.attempts || 1,
+                confidence: result.confidence || 0.8,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+            const link = document.createElement("a");
+            link.className = "pr-link";
+            link.href = data.pr_url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = `Draft PR opened (${data.branch}) ↗`;
+            prBtn.replaceWith(link);
+          } catch (err) {
+            prBtn.disabled = false;
+            prBtn.textContent = "Open Draft PR";
+            showBanner(chatError, err.message);
+          }
+        });
+        metaRow.appendChild(prBtn);
+      }
+
+      wrap.appendChild(metaRow);
+      messagesInner.appendChild(wrap);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
     function updateStatusUI(data) {
       state.status = data.status || "queued";
+      state.canFix = Boolean(data.can_fix);
+
       repoNameLink.textContent = data.full_name;
       repoNameLink.href = `https://github.com/${data.full_name}`;
       repoDesc.textContent = data.description || "Public GitHub repository";
@@ -1357,7 +1510,7 @@
       }
 
       questionInput.placeholder = state.status === "ready"
-        ? `Ask anything about ${data.full_name}…`
+        ? `Ask anything about ${data.full_name}, or ask to fix a bug…`
         : "Indexing repository…";
     }
 
@@ -1440,6 +1593,27 @@
       }
     });
 
+    async function pollFixPreview(jobId, thinkingEl) {
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 2500));
+        const res = await fetch(`/api/fix/${encodeURIComponent(jobId)}`);
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data.status === "complete") {
+          thinkingEl.remove();
+          appendFixPreview(data.result || {});
+          return;
+        }
+        if (data.status === "failed" || data.status === "not_found") {
+          thinkingEl.remove();
+          showBanner(chatError, data.error || "Fix preview failed.");
+          return;
+        }
+      }
+      thinkingEl.remove();
+      showBanner(chatError, "Fix preview timed out — please try again.");
+    }
+
     async function askQuestion(question) {
       if (!state.repoId || !question.trim() || state.busy) return;
       showBanner(chatError, "");
@@ -1461,12 +1635,27 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
 
-        thinking.remove();
-        appendMessage("assistant", data.answer, {
-          tools_used: data.tools_used,
-          citations: data.citations,
-          confidence: data.confidence,
-        });
+        // If the planner detected a fix/edit intent on an installed repo, generate a live diff preview + Open Draft PR button.
+        if (data.is_fix_request && state.canFix) {
+          const shimmerEl = thinking.querySelector(".shimmer");
+          if (shimmerEl) shimmerEl.textContent = "Drafting patch & verifying in Docker sandbox…";
+          const fixRes = await fetch("/api/fix", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ repo_id: state.repoId, instruction: question, preview_only: true }),
+          });
+          const fixData = await fixRes.json();
+          if (!fixRes.ok) throw new Error(fixData.detail || `Request failed (${fixRes.status})`);
+          if (!fixData.job_id) throw new Error("Fix job could not be queued.");
+          await pollFixPreview(fixData.job_id, thinking);
+        } else {
+          thinking.remove();
+          appendMessage("assistant", data.answer, {
+            tools_used: data.tools_used,
+            citations: data.citations,
+            confidence: data.confidence,
+          });
+        }
       } catch (err) {
         thinking.remove();
         showBanner(chatError, err.message);

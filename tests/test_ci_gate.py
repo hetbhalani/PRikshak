@@ -562,7 +562,7 @@ def test_fix_trigger_classification_and_route():
         is None
     )
     route_paths = {getattr(r, "path", "") for r in app.routes}
-    assert "/api/fix" in route_paths
+    assert {"/api/fix", "/api/fix/{job_id}", "/api/fix/pr"}.issubset(route_paths)
 
 
 # Verify open_draft_pr always sends draft=True to GitHub API.

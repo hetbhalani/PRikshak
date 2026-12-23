@@ -1,8 +1,10 @@
 import asyncio
+import difflib
 import os
 import tempfile
 import time
 import uuid
+from pathlib import Path
 from typing import Any, ClassVar
 
 from arq.connections import RedisSettings
@@ -58,13 +60,32 @@ async def _handle_install(payload: dict[str, Any]) -> dict[str, Any]:
     return {"route": "install", "saved_repos": saved, "indexed_repos": indexed}
 
 
-# Run the sandboxed Fixer Agent and open a Draft PR if tests pass.
+# Build a readable unified diff between snapshot originals and proposed edits.
+def _build_unified_diff(snap_dir: str, edits: list[dict[str, str]]) -> str:
+    root = Path(snap_dir).resolve()
+    chunks: list[str] = []
+    for edit in edits:
+        rel = edit.get("path", "")
+        target = (root / rel).resolve()
+        before = (
+            target.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            if root in target.parents and target.is_file()
+            else []
+        )
+        after = edit.get("content", "").splitlines(keepends=True)
+        diff = difflib.unified_diff(before, after, fromfile=f"a/{rel}", tofile=f"b/{rel}")
+        chunks.append("".join(diff))
+    return "\n".join(c for c in chunks if c).strip()
+
+
+# Run the sandboxed Fixer Agent and optionally open a Draft PR if tests pass.
 async def _handle_fix(
     repo_name: str,
     installation_id: int,
     *,
     issue_number: int | None = None,
     instruction: str | None = None,
+    preview_only: bool = False,
 ) -> dict[str, Any]:
     info = await get_repo_info(repo_name, installation_id)
     base_branch = info.get("default_branch", "main")
@@ -78,6 +99,20 @@ async def _handle_fix(
             installation_id,
             instruction=instruction,
         )
+        diff_text = _build_unified_diff(snap_dir, fix["edits"]) if fix["edits"] else ""
+
+    if preview_only:
+        return {
+            "status": "preview",
+            "passed": bool(fix["passed"]),
+            "attempts": fix["attempts"],
+            "confidence": fix["confidence"],
+            "summary": fix["summary"],
+            "edits": fix["edits"],
+            "diff": diff_text,
+            "test_stdout": fix["test_result"].get("stdout", "")[:1200],
+            "test_stderr": fix["test_result"].get("stderr", "")[:800],
+        }
 
     if not (fix["passed"] and fix["edits"]):
         if issue_number is not None:
@@ -138,8 +173,14 @@ async def run_direct_fix(
     repo_full_name: str,
     installation_id: int,
     instruction: str,
+    preview_only: bool = False,
 ) -> dict[str, Any]:
-    return await _handle_fix(repo_full_name, installation_id, instruction=instruction)
+    return await _handle_fix(
+        repo_full_name,
+        installation_id,
+        instruction=instruction,
+        preview_only=preview_only,
+    )
 
 
 # Fetch initial GitHub context for triage, review, index, install, or fix jobs.

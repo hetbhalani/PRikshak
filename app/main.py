@@ -1,12 +1,15 @@
 import asyncio
+import hmac
 import json
 import os
 import re
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
 from arq import create_pool
+from arq.jobs import Job, JobStatus
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse
@@ -14,7 +17,15 @@ from pydantic import BaseModel, Field
 
 from app.agents.chat_agent import run_repo_chat
 from app.db import get_repo_by_id, init_db, update_repo_index_status, upsert_repo
-from app.github import get_repo_info, parse_github_repo_url
+from app.github import (
+    create_branch,
+    get_branch_sha,
+    get_repo_info,
+    open_draft_pr,
+    parse_github_repo_url,
+    upsert_file,
+)
+from app.mcp.repo_server import _is_safe_repo_path
 from app.security import verify_github_signature
 from app.worker import get_redis_settings
 
@@ -36,6 +47,21 @@ class ChatRequest(BaseModel):
 class FixRequest(BaseModel):
     repo_id: int = Field(ge=1)
     instruction: str = Field(min_length=5, max_length=1500)
+    preview_only: bool = True
+
+
+class FixEditItem(BaseModel):
+    path: str = Field(min_length=1)
+    content: str
+
+
+class OpenDraftPRRequest(BaseModel):
+    repo_id: int = Field(ge=1)
+    summary: str = Field(min_length=1, max_length=1000)
+    edits: list[FixEditItem] = Field(min_length=1, max_length=10)
+    test_output: str = ""
+    attempts: int = 1
+    confidence: float = Field(default=0.8, ge=0.0, le=1.0)
 
 
 FIX_TRIGGER_RE = re.compile(r"@prikshak\s+fix\b", re.IGNORECASE)
@@ -138,6 +164,7 @@ async def api_index_repo(body: IndexRepoRequest, request: Request):
                 "full_name": full_name,
                 "status": "ready",
                 "cached": True,
+                "can_fix": bool(existing and existing.get("installation_id")),
                 "files_scanned": cfg.get("files_scanned", 0),
                 "chunks_stored": cfg.get("chunks_stored", 0),
                 "description": info.get("description") or cfg.get("description", ""),
@@ -163,6 +190,7 @@ async def api_index_repo(body: IndexRepoRequest, request: Request):
         "repo_id": repo_db_id,
         "full_name": full_name,
         "status": "queued",
+        "can_fix": bool((await asyncio.to_thread(get_repo_by_id, repo_db_id) or {}).get("installation_id")),
         "job_id": job.job_id if job else None,
         "description": info.get("description") or "",
         "stars": int(info.get("stargazers_count", 0)),
@@ -182,6 +210,7 @@ async def api_repo_status(repo_id: int):
         "repo_id": repo["id"],
         "full_name": repo["full_name"],
         "status": cfg.get("index_status", default_status),
+        "can_fix": bool(repo.get("installation_id")),
         "files_scanned": cfg.get("files_scanned", 0),
         "chunks_stored": cfg.get("chunks_stored", 0),
         "last_indexed_at": repo["last_indexed_at"],
@@ -194,6 +223,12 @@ async def api_repo_status(repo_id: int):
 
 @app.post("/api/fix", status_code=status.HTTP_202_ACCEPTED)
 async def api_fix_repo(body: FixRequest, request: Request):
+    expected_code = os.getenv("FIX_API_PASSCODE", "").strip()
+    if expected_code:
+        provided = request.headers.get("X-Fix-Passcode", "")
+        if not hmac.compare_digest(provided, expected_code):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid fix passcode.")
+
     repo = await asyncio.to_thread(get_repo_by_id, body.repo_id)
     if not repo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
@@ -211,12 +246,89 @@ async def api_fix_repo(body: FixRequest, request: Request):
         repo["full_name"],
         installation_id,
         body.instruction.strip(),
+        body.preview_only,
     )
     return {
         "status": "queued",
         "repo": repo["full_name"],
         "job_id": job.job_id if job else None,
     }
+
+
+@app.post("/api/fix/pr")
+async def api_open_fix_draft_pr(body: OpenDraftPRRequest, request: Request):
+    expected_code = os.getenv("FIX_API_PASSCODE", "").strip()
+    if expected_code:
+        provided = request.headers.get("X-Fix-Passcode", "")
+        if not hmac.compare_digest(provided, expected_code):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid fix passcode.")
+
+    repo = await asyncio.to_thread(get_repo_by_id, body.repo_id)
+    if not repo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+
+    installation_id = repo.get("installation_id")
+    if not installation_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="PRikshak GitHub App must be installed on this repo to open Draft PRs.",
+        )
+
+    safe_edits = [e for e in body.edits if _is_safe_repo_path(e.path)]
+    if not safe_edits:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No safe edits to commit.")
+
+    repo_name = repo["full_name"]
+    info = await get_repo_info(repo_name, installation_id)
+    base_branch = info.get("default_branch", "main")
+    base_sha = await get_branch_sha(repo_name, base_branch, installation_id)
+    branch_name = f"prikshak/task-{uuid.uuid4().hex[:6]}"
+    await create_branch(repo_name, branch_name, base_sha, installation_id)
+
+    for edit in safe_edits:
+        await upsert_file(
+            repo_name,
+            edit.path,
+            edit.content,
+            "feat: apply PRikshak sandbox-verified changes",
+            branch_name,
+            installation_id,
+        )
+
+    changed_files = ", ".join(f"`{e.path}`" for e in safe_edits)
+    pr_body = (
+        "### PRikshak Sandboxed Fix (Draft)\n\n"
+        f"{body.summary}\n\n"
+        f"**Attempts:** `{body.attempts}` | **Confidence:** `{body.confidence:.2f}`\n"
+        f"**Files changed:** {changed_files}\n\n"
+        f"**Sandbox test output:**\n```\n{body.test_output[:1200]}\n```\n\n"
+        "> _Opened as a Draft PR from `/chat` for human review. Never auto-merged._"
+    )
+    pr = await open_draft_pr(
+        repo_name,
+        f"Draft: {body.summary[:68]}",
+        pr_body,
+        branch_name,
+        base_branch,
+        installation_id,
+    )
+    return {"pr_url": pr.get("html_url", ""), "branch": branch_name}
+
+
+@app.get("/api/fix/{job_id}")
+async def api_fix_status(job_id: str, request: Request):
+    redis = request.app.state.redis_pool
+    job = Job(job_id, redis=redis)
+    job_status = await job.status()
+    if job_status == JobStatus.complete:
+        info = await job.result_info()
+        if info and info.success:
+            return {"status": "complete", "result": info.result}
+        err = str(info.result) if info else "Fix job failed."
+        return {"status": "failed", "error": err}
+    if job_status == JobStatus.not_found:
+        return {"status": "not_found", "error": "Fix job not found."}
+    return {"status": job_status.value}
 
 
 @app.post("/api/chat")
