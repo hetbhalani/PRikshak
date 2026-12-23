@@ -18,9 +18,9 @@ from app.mcp.repo_server import get_style_rules, search_code
 PLAN_SYSTEM_PROMPT = (
     "You route a user's question about a GitHub repository to read-only MCP tools. "
     "Pick only the tools needed:\n"
-    "- need_code_search: true for code, architecture, function, file, or bug-location questions (set concise code_query).\n"
+    "- need_code_search: true for any question about what the codebase does, how it works, or where logic lives (overview, architecture, modules, functions, files, features, bugs); set a concise descriptive code_query.\n"
     "- need_style_rules: true for linting, formatting, Python version, or pyproject/ruff config questions.\n"
-    "- need_repo_stats: true for counts/stats (how many issues, PRs, stars, forks, description, default branch).\n"
+    "- need_repo_stats: true for repository metadata or counts (issues, PRs, stars, forks, description, default branch), or broad overview questions where metadata adds context.\n"
     "- need_issues_search: true to search issues by topic (e.g., 'UI bug', 'crash', 'login') with issue_query.\n"
     "- need_recent_issues: true to list newest/open/closed/labeled issues.\n"
     "- issue_number: set to an integer ONLY if the user explicitly asks about a specific issue number (e.g., #12).\n"
