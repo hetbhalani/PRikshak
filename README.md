@@ -13,7 +13,7 @@
 ![Docker](https://img.shields.io/badge/Docker-Ready-2496ED)
 ![AWS EC2](https://img.shields.io/badge/AWS%20EC2-Deployed-FF9900)
 
-Autonomous Issue Triage • 2-Pass PR Review + Critique • Hybrid BM25 + pgvector RAG • Read-Only MCP Servers • Prompt-Injection Guardrails
+Autonomous Issue Triage • 2-Pass PR Review + Critique • Sandboxed Fixer Agent (Draft PRs) • Public Repo Q&A (`/chat`) • Read-Only MCP Servers • Gemini → Groq Fallback Router
 
 [Architecture](#architecture) • [Overview](#overview) • [Project Structure](#project-structure) • [Quickstart](#quickstart-local-development) • [Evaluation & CI Gate](#evaluation--ci-gate)
 
@@ -21,31 +21,36 @@ Autonomous Issue Triage • 2-Pass PR Review + Critique • Hybrid BM25 + pgvect
 
 ## Overview
 
-PRikshak (*Parikshak* = Examiner) listens to GitHub App webhooks, indexes Python repositories at the AST level, retrieves codebase & issue context through **read-only MCP servers**, runs **LangGraph** agents with a **2-pass Critique filter** and **safety guardrails**, and posts structured triage labels and inline PR reviews back to GitHub.
+PRikshak (*Parikshak* = Examiner) is an autonomous GitHub App and **Codebase Intelligence** platform deployed on AWS EC2. It indexes Python repositories at the AST level, answers questions about any public GitHub repo via **`/chat`**, triages issues and runs **2-pass PR reviews** through **read-only MCP servers**, and can fix bugs in a **locked-down Docker sandbox** (`--network none`) to open **Draft PRs** — powered by a **Gemini `flash-lite` → Groq `qwen/qwen3.8-27b`** fallback router with defense-in-depth guardrails.
+
+Live app: **`https://prikshak.duckdns.org/chat`**
 
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    GH["GitHub App Webhooks"] -->|"HTTPS / prikshak.duckdns.org"| API["FastAPI /webhook<br/>(HMAC + 24h Redis Dedup)"]
-    API -->|"Enqueue Job"| Q["Upstash Redis + arq Worker"]
+    GH["GitHub App Webhooks"] -->|"HTTPS / prikshak.duckdns.org"| API["FastAPI /webhook & /chat<br/>(HMAC + 24h Redis Dedup)"]
+    UI["/chat Web UI<br/>(Public Repo Q&A)"] -->|"POST /api/repos/index & /api/chat"| API
+    API -->|"Enqueue Job"| Q["Local Redis + arq Worker<br/>(prikshak-net on EC2)"]
 
-    Q -->|"push / install"| IDX["AST Indexer<br/>(Tree-sitter + Gemini Embeddings)"]
+    Q -->|"push / install / public index"| IDX["AST Indexer<br/>(Tree-sitter + Token-Batched Embeddings)"]
     IDX -->|"768-dim vectors"| DB[("Neon Postgres + pgvector")]
 
     Q -->|"issues.*"| TRI["LangGraph Triage Agent"]
     Q -->|"pull_request.*"| REV["LangGraph 2-Pass Review Agent<br/>(Review -> Critique Filter)"]
+    Q -->|"@prikshak fix / /api/fix"| FIX["LangGraph Fixer Agent<br/>(2-Attempt Self-Correcting Loop)"]
+    API -->|"/api/chat"| CHAT["LangGraph Repo Q&A Agent<br/>(Plan -> Fetch -> Answer)"]
 
-    TRI <-->|"Read-Only Tools"| IMCP["issues-mcp<br/>(search_similar, get_thread, get_labels)"]
-    REV <-->|"Read-Only Tools"| RMCP["repo-mcp<br/>(search_code, get_file, get_diff, get_style_rules)"]
+    TRI & CHAT <-->|"Read-Only Tools"| IMCP["issues-mcp<br/>(search_similar, get_thread, get_labels,<br/>get_repo_stats, list_recent_issues)"]
+    REV & CHAT & FIX <-->|"Read-Only Tools"| RMCP["repo-mcp<br/>(search_code, get_file, get_diff,<br/>get_style_rules, get_symbol_refs)"]
     RMCP <-->|"BM25 + Vector RRF"| DB
 
-    TRI --> GRD["Guardrails<br/>(Pydantic, Secret Redaction, Confidence Gate)"]
-    REV --> GRD
-    GRD -->|"Labels & Comments"| GH
-    TRI -.->|"Traces"| LF["Langfuse Observability"]
-    REV -.->|"Traces"| LF
+    FIX -->|"pytest (--network none, ro)"| SBX["Docker Sandbox<br/>(prikshak-sandbox)"]
+    TRI & REV & CHAT & FIX -.->|"Primary -> Fallback + Cooldown"| LLM["Gemini flash-lite → Groq Qwen 3.8 27B"]
+    TRI & REV & FIX --> GRD["Guardrails & Worker Writes<br/>(sanitize_untrusted, Draft PRs Only)"]
+    GRD -->|"Labels, Comments & Draft PRs"| GH
+    LLM -.->|"Traces & Usage"| LF["Langfuse Observability"]
 ```
 
 
@@ -54,12 +59,14 @@ flowchart LR
 
 | Engineering Choice | Problem It Solves |
 | --- | --- |
-| **Async Queue (`arq` + Redis)** | GitHub webhooks time out after 10s. FastAPI verifies HMAC, deduplicates by `X-GitHub-Delivery`, enqueues, and responds `202 Accepted` in milliseconds. |
-| **Tree-sitter AST Chunking** | Instead of arbitrary line splits that slice functions in half, [chunker.py](app/indexing/chunker.py) extracts complete functions, classes, and decorated definitions with exact line numbers. |
+| **Async Queue (`arq` + Local Redis)** | GitHub webhooks time out after 10s. Running `redis:7-alpine` on EC2 (`prikshak-net`) keeps webhook replies fast (`202 Accepted`) with `$0` cost and zero request-limit exhaustion. |
+| **Tree-sitter AST Chunking & Dedup** | Extracts complete functions and classes with exact line numbers, skips generated/migration files (`*_pb2.py`, `*.min.py`), deduplicates chunks via SHA-256, and batches embeddings under Gemini's 30k TPM cap. |
 | **Hybrid Search (BM25 + pgvector RRF)** | Vector search understands intent (`"how does auth work?"`), while BM25 matches exact symbols (`verify_github_signature`). Reciprocal Rank Fusion (`k=60`) merges both. |
-| **Read-Only MCP Servers** | `repo-mcp` and `issues-mcp` expose **only read tools** to the agents. All GitHub writes happen in the worker *after* guardrail checks. |
-| **2-Pass Review + Critique Filter** | Pass 1 finds potential bugs; Pass 2 ([critique.txt](app/prompts/v1/critique.txt)) strips subjective nitpicks and guessed line numbers before posting. |
-| **Defense-in-Depth Guardrails** | XML `<untrusted_*_data>` delimiter isolation, label allowlist validation, regex secret redaction, diff-line verification, and a `0.6` confidence gate. |
+| **Read-Only MCP Servers** | `repo-mcp` (incl. `get_symbol_refs` + path blocking for `../`, `.env`, `.pem`) and `issues-mcp` (incl. exact Search API issue/PR counts) expose **only read tools**. All GitHub writes happen in `app/worker.py` after guardrails. |
+| **Chat with Any Public Repo (`/chat`)** | Minimal dark UI with a 4-step indexing stepper, left-to-right shimmer indicator, full Markdown rendering, clickable file/issue citations, and cached re-index skipping (`force: true` to refresh). |
+| **Sandboxed Fixer Agent (`@prikshak fix`)** | Triggered by commenting `@prikshak fix` on an issue (or `POST /api/fix`). Runs `pytest` inside a `--network none`, `--cap-drop ALL`, `--read-only` Docker container (`prikshak-sandbox`) and opens a **Draft PR only** (`draft=True`, max 2 self-correcting attempts). |
+| **Gemini → Groq Fallback Router** | Routes primary calls to `gemini-3.5-flash-lite` and automatically falls back to Groq `qwen/qwen3.8-27b` on `503`/`429` or malformed/looping JSON — with a 5-minute cooldown circuit breaker and `max_output_tokens=4096`. |
+| **Defense-in-Depth Guardrails** | `sanitize_untrusted()` redacts secrets on **input & output** and escapes closing XML breakout tags (`</untrusted_*_data>`). Also enforces label allowlists, diff-line verification, bot-loop ignoring, and a `0.6` confidence gate. |
 
 ---
 
@@ -68,32 +75,37 @@ flowchart LR
 ```text
 PRikshak/
 ├── app/
-│   ├── main.py                # FastAPI server, HMAC check, event classifier, Redis dedup
-│   ├── worker.py              # arq async worker (indexing, triage, PR review, GitHub writes)
-│   ├── db.py                  # Neon Postgres + pgvector schema & run tracking
-│   ├── github.py              # GitHub App RS256 JWT auth & REST API client
+│   ├── main.py                # FastAPI server (/webhook, /chat, /api/repos/*, /api/chat, /api/fix)
+│   ├── worker.py              # arq async worker (indexing, triage, review, sandboxed Draft PRs)
+│   ├── db.py                  # Neon Postgres + pgvector schema, index status & run tracking
+│   ├── github.py              # GitHub App JWT auth, public repo helpers & Draft PR write API
 │   ├── security.py            # Constant-time X-Hub-Signature-256 verification
 │   ├── indexing/
 │   │   ├── chunker.py         # Tree-sitter Python AST parser
-│   │   ├── embeddings.py      # Gemini embedding client (768-dim, batched)
-│   │   ├── indexer.py         # Repo tree fetch -> chunk -> embed -> store in pgvector
+│   │   ├── embeddings.py      # Gemini embeddings (768-dim, token-aware batching + 429 retry)
+│   │   ├── indexer.py         # Repo fetch -> skip generated -> chunk -> dedupe -> embed -> store
 │   │   └── search.py          # Hybrid BM25 + pgvector cosine search with RRF
 │   ├── mcp/
-│   │   ├── repo_server.py     # Read-only repo-mcp (MCPServer)
-│   │   └── issues_server.py   # Read-only issues-mcp (MCPServer)
+│   │   ├── repo_server.py     # Read-only repo-mcp (incl. get_symbol_refs & path blocking)
+│   │   └── issues_server.py   # Read-only issues-mcp (incl. exact stats & recent issues)
+│   ├── sandbox/
+│   │   └── runner.py          # Hardened Docker pytest runner (--network none, ro, caps dropped)
 │   ├── agents/
-│   │   ├── llm.py             # Gemini structured-output wrapper + Langfuse v5 tracing
-│   │   ├── guardrails.py      # Pydantic schemas, secret redaction, confidence & label gates
+│   │   ├── llm.py             # Gemini flash-lite -> Groq qwen3.8-27b router + cooldown + Langfuse
+│   │   ├── guardrails.py      # Pydantic schemas, sanitize_untrusted, secret redaction, gates
 │   │   ├── triage_agent.py    # LangGraph issue-triage workflow
-│   │   └── review_agent.py    # LangGraph 2-pass PR review + diff-line validator
-│   └── prompts/v1/            # Versioned system prompts (triage, review, critique)
+│   │   ├── review_agent.py    # LangGraph 2-pass PR review + diff-line validator
+│   │   ├── chat_agent.py      # LangGraph read-only public repo Q&A workflow
+│   │   └── fixer_agent.py     # LangGraph 2-attempt sandboxed bug-fix workflow
+│   ├── prompts/v1/            # Versioned prompts (triage, review, critique, chat, fixer)
+│   └── static/index.html      # Minimal dark /chat UI (4-step stepper, shimmer, markdown)
 ├── evals/
 │   ├── dataset.json           # 40-case benchmark (20 issues incl. injections + 20 PR diffs)
 │   └── run_eval.py            # Config A (Baseline) vs Config B (PRikshak) evaluator
 ├── tests/
-│   └── test_ci_gate.py        # Tier 1 deterministic CI tests ($0, zero LLM calls)
+│   └── test_ci_gate.py        # 26 deterministic Tier 1 CI tests ($0, zero LLM calls)
 └── .github/workflows/
-    └── eval-smoke.yml         # Automated Ruff + Tier 1 CI Eval Gate on push/PR
+    └── eval-smoke.yml         # Automated Ruff + 26-test CI gate + EC2 auto-deploy (docker.sock)
 ```
 
 ---
@@ -103,9 +115,9 @@ PRikshak/
 ### 1. Prerequisites
 - Python 3.11+
 - [Neon Postgres](https://neon.tech) database (with `pgvector`)
-- [Upstash Redis](https://upstash.com) instance (`rediss://` TLS URL)
-- A GitHub App with **Issues (R/W)**, **Pull requests (R/W)**, **Contents (R)** permissions, and webhook events subscribed for **Issues**, **Pull request**, and **Push**
-- A [Google Gemini API key](https://aistudio.google.com/apikey) (plus optional [Langfuse](https://cloud.langfuse.com) keys for tracing)
+- Local Redis (`redis:7-alpine` container) — recommended over serverless free-tier Redis for 24/7 `arq` polling
+- A GitHub App with **Issues (R/W)**, **Pull requests (R/W)**, **Contents (R/W)** permissions, and webhook events subscribed for **Issues**, **Issue comment**, **Pull request**, and **Push**
+- A [Google Gemini API key](https://aistudio.google.com/apikey), optional [Groq API key](https://console.groq.com) (fallback to `qwen/qwen3.8-27b`), and optional [Langfuse](https://cloud.langfuse.com) keys for tracing
 
 ### 2. Install & Configure
 ```bash
@@ -142,7 +154,7 @@ Point your DuckDNS domain / reverse proxy to `http://localhost:8000/webhook` (or
 PRikshak separates testing into two tiers:
 
 1. **Tier 1 — Deterministic CI Eval Gate** ([tests/test_ci_gate.py](tests/test_ci_gate.py)):
-   Runs on every push via GitHub Actions with **zero LLM cost** — verifying HMAC signature validation, secret redaction, label allowlists, confidence gating, Tree-sitter AST chunking, RRF math, diff-line mapping, and eval dataset integrity.
+   **26 fast tests** run on every push via GitHub Actions with **zero LLM cost** — verifying HMAC signature validation, `@prikshak fix` trigger & bot-loop guards, `draft=True` enforcement, XML breakout escaping, secret redaction, `repo-mcp` path blocking & `get_symbol_refs`, sandbox Docker safety flags, Gemini → Groq router + cooldown, token-aware embedding batching, chunk deduplication, AST chunking, RRF math, diff-line mapping, and eval dataset integrity.
    ```bash
    pytest -v tests/test_ci_gate.py
    ruff check --ignore BLE001,S110,S112 app/ evals/ tests/
