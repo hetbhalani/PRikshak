@@ -174,11 +174,13 @@ async def run_direct_fix(
     installation_id: int,
     instruction: str,
     preview_only: bool = False,
+    issue_number: int | None = None,
 ) -> dict[str, Any]:
     return await _handle_fix(
         repo_full_name,
         installation_id,
-        instruction=instruction,
+        issue_number=issue_number,
+        instruction=None if issue_number is not None else instruction,
         preview_only=preview_only,
     )
 

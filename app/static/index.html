@@ -1642,7 +1642,12 @@
           const fixRes = await fetch("/api/fix", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ repo_id: state.repoId, instruction: question, preview_only: true }),
+            body: JSON.stringify({
+              repo_id: state.repoId,
+              instruction: question,
+              issue_number: data.issue_number || null,
+              preview_only: true,
+            }),
           });
           const fixData = await fixRes.json();
           if (!fixRes.ok) throw new Error(fixData.detail || `Request failed (${fixRes.status})`);

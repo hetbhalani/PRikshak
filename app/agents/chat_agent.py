@@ -23,7 +23,7 @@ PLAN_SYSTEM_PROMPT = (
     "- need_repo_stats: true for repository metadata or counts (issues, PRs, stars, forks, description, default branch), or broad overview questions where metadata adds context.\n"
     "- need_issues_search: true to search issues by topic (e.g., 'UI bug', 'crash', 'login') with issue_query.\n"
     "- need_recent_issues: true to list newest/open/closed/labeled issues.\n"
-    "- issue_number: set to an integer ONLY if the user explicitly asks about a specific issue number (e.g., #12).\n"
+    "- issue_number: set to an integer ONLY if the user explicitly mentions a specific issue number (e.g., #12, issue 12).\n"
     "- is_fix_request: true ONLY if the user explicitly asks to FIX, EDIT, PATCH, MODIFY, ADD, or REFACTOR code (e.g., 'fix the bug in temp.py', 'add input validation'). False for questions like 'what does this do?' or 'are there any bugs?'."
 )
 
@@ -195,4 +195,5 @@ async def run_repo_chat(
         "confidence": final.confidence,
         "tools_used": result.get("tools_used", []),
         "is_fix_request": bool(plan and plan.is_fix_request),
+        "issue_number": plan.issue_number if plan else None,
     }

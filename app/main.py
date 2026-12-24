@@ -47,6 +47,7 @@ class ChatRequest(BaseModel):
 class FixRequest(BaseModel):
     repo_id: int = Field(ge=1)
     instruction: str = Field(min_length=5, max_length=1500)
+    issue_number: int | None = Field(default=None, ge=1)
     preview_only: bool = True
 
 
@@ -247,6 +248,7 @@ async def api_fix_repo(body: FixRequest, request: Request):
         installation_id,
         body.instruction.strip(),
         body.preview_only,
+        body.issue_number,
     )
     return {
         "status": "queued",
