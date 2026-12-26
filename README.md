@@ -15,15 +15,37 @@
 
 Autonomous Issue Triage • 2-Pass PR Review + Critique • Sandboxed Fixer Agent (Draft PRs) • Public Repo Q&A (`/chat`) • Read-Only MCP Servers • Gemini → Groq Fallback Router
 
-[Architecture](#architecture) • [Overview](#overview) • [Project Structure](#project-structure) • [Quickstart](#quickstart-local-development) • [Evaluation & CI Gate](#evaluation--ci-gate)
+[Try It / Install](#try-it--install-on-your-repo) • [Architecture](#architecture) • [Overview](#overview) • [Project Structure](#project-structure) • [Quickstart](#quickstart-local-development) • [Evaluation & CI Gate](#evaluation--ci-gate)
 
 </div>
 
 ## Overview
 
-PRikshak (*Parikshak* = Examiner) is an autonomous GitHub App and **Codebase Intelligence** platform deployed on AWS EC2. It indexes Python repositories at the AST level, answers questions about any public GitHub repo via **`/chat`**, triages issues and runs **2-pass PR reviews** through **read-only MCP servers**, and can fix bugs in a **locked-down Docker sandbox** (`--network none`) to open **Draft PRs** — powered by a **Gemini `flash-lite` → Groq `qwen/qwen3.8-27b`** fallback router with defense-in-depth guardrails.
+PRikshak (*Parikshak* = Examiner) is an autonomous GitHub App and **Codebase Intelligence** platform deployed on AWS EC2. It indexes Python repositories at the AST level, answers questions about any public GitHub repo via **`/chat`**, triages issues and runs **2-pass PR reviews** through **read-only MCP servers**, and fixes bugs in a **locked-down Docker sandbox** (`--network none`) with **in-chat diff previews & Draft PRs** — powered by a **Gemini `flash-lite` → Groq `qwen/qwen3.8-27b`** fallback router with defense-in-depth guardrails.
 
 Live app: **`https://prikshak.duckdns.org/chat`**
+
+---
+
+## Try It / Install on Your Repo
+
+PRikshak works in two modes depending on what you want to do:
+
+| Mode | Install Needed? | What You Can Do |
+| --- | --- | --- |
+| **Public Repo Q&A (`/chat`)** | **No** | Open [`https://prikshak.duckdns.org/chat`](https://prikshak.duckdns.org/chat), paste any public GitHub repo URL, and ask questions with cited files, lines, and issue counts. |
+| **Full Automation & Draft PRs** | **Yes** | Required for **issue triage**, **2-pass PR reviews**, **`@prikshak fix`** comments, **and** typing **`fix issue #N`** inside `/chat` to preview diffs and click **Open Draft PR**. |
+
+> **Why is installing required for fixes & Draft PRs?**  
+> Read-only Q&A uses the public GitHub API, but creating branches, committing verified patches, and opening Draft PRs requires GitHub App installation permissions (`Contents: R/W`, `Issues: R/W`, `Pull requests: R/W`).
+
+### How to install PRikshak on your repo
+1. Open the **PRikshak GitHub App public install link** → *(replace with your app slug from GitHub App Settings → General → Public link)*.
+2. Click **Install** (or **Configure** if already installed on your account).
+3. Choose **Only select repositories** → pick your repo → click **Install**.
+4. *(Good to know)* Even if you pasted your repo into `/chat` **before** installing the app, installing it afterward automatically upgrades that repo so **Open Draft PR** turns on.
+
+> **Heads-up:** The hosted instance runs on an AWS EC2 free-tier server with free Gemini/Groq quotas, so small-to-medium Python repos work best. For heavy usage or private repos, self-host using the [Quickstart](#quickstart-local-development) below.
 
 
 ## Architecture
@@ -64,7 +86,7 @@ flowchart LR
 | **Hybrid Search (BM25 + pgvector RRF)** | Vector search understands intent (`"how does auth work?"`), while BM25 matches exact symbols (`verify_github_signature`). Reciprocal Rank Fusion (`k=60`) merges both. |
 | **Read-Only MCP Servers** | `repo-mcp` (incl. `get_symbol_refs` + path blocking for `../`, `.env`, `.pem`) and `issues-mcp` (incl. exact Search API issue/PR counts) expose **only read tools**. All GitHub writes happen in `app/worker.py` after guardrails. |
 | **Chat with Any Public Repo (`/chat`)** | Minimal dark UI with a 4-step indexing stepper, left-to-right shimmer indicator, full Markdown rendering, clickable file/issue citations, and cached re-index skipping (`force: true` to refresh). |
-| **Sandboxed Fixer Agent (`@prikshak fix`)** | Triggered by commenting `@prikshak fix` on an issue (or `POST /api/fix`). Runs `pytest` inside a `--network none`, `--cap-drop ALL`, `--read-only` Docker container (`prikshak-sandbox`) and opens a **Draft PR only** (`draft=True`, max 2 self-correcting attempts). |
+| **Sandboxed Fixer Agent (`@prikshak fix` & `/chat`)** | Triggered by commenting `@prikshak fix` on an issue or typing `fix issue #N` right in `/chat` (installed repos only). Fetches the real GitHub issue thread, runs `pytest` inside a `--network none`, `--cap-drop ALL`, `--read-only` Docker container (`prikshak-sandbox`), shows a colored unified diff preview in chat, and opens a **Draft PR only** (`draft=True`, max 2 self-correcting attempts). |
 | **Gemini → Groq Fallback Router** | Routes primary calls to `gemini-3.5-flash-lite` and automatically falls back to Groq `qwen/qwen3.8-27b` on `503`/`429` or malformed/looping JSON — with a 5-minute cooldown circuit breaker and `max_output_tokens=4096`. |
 | **Defense-in-Depth Guardrails** | `sanitize_untrusted()` redacts secrets on **input & output** and escapes closing XML breakout tags (`</untrusted_*_data>`). Also enforces label allowlists, diff-line verification, bot-loop ignoring, and a `0.6` confidence gate. |
 
@@ -133,7 +155,13 @@ python -m venv .venv
 pip install -e ".[dev]"
 cp .env.example .env
 ```
-Fill in `.env` with your `DATABASE_URL`, `REDIS_URL`, `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, `GEMINI_API_KEY`, and place your GitHub App `.pem` file at `prikshak-app.pem`.
+Fill in `.env` with your `DATABASE_URL`, `REDIS_URL`, `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, `GEMINI_API_KEY`, optional `GROQ_API_KEY` / `GITHUB_TOKEN` / `FIX_API_PASSCODE` / Langfuse keys, and place your GitHub App `.pem` file at `prikshak-app.pem`.
+
+*(Optional for the Fixer Agent)* Build the hardened sandbox image with `pytest` pre-installed:
+```bash
+printf 'FROM python:3.11-slim\nRUN pip install --no-cache-dir pytest\n' | docker build -t prikshak-sandbox:latest -
+```
+Set `SANDBOX_IMAGE=prikshak-sandbox:latest` in `.env` (requires Docker available on the host).
 
 ### 3. Run Locally & Live Webhook
 Live webhooks are served over HTTPS via Caddy + DuckDNS at `https://prikshak.duckdns.org/webhook`. To run locally (2 terminals):
@@ -169,3 +197,19 @@ PRikshak separates testing into two tiers:
    # Or run a quick subset
    python -m evals.run_eval --limit 4
    ```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+---
+
+<div align="center">
+
+Built by [**Het Bhalani**](https://github.com/hetbhalani)
+
+If PRikshak helped you or gave you ideas for your own AI engineering project, consider giving it a ⭐ and feel free to open an issue or PR!
+
+</div>
