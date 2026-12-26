@@ -125,9 +125,9 @@ PRikshak/
 │   ├── dataset.json           # 40-case benchmark (20 issues incl. injections + 20 PR diffs)
 │   └── run_eval.py            # Config A (Baseline) vs Config B (PRikshak) evaluator
 ├── tests/
-│   └── test_ci_gate.py        # 26 deterministic Tier 1 CI tests ($0, zero LLM calls)
+│   └── test_ci_gate.py        # 27 deterministic Tier 1 CI tests ($0, zero LLM calls)
 └── .github/workflows/
-    └── eval-smoke.yml         # Automated Ruff + 26-test CI gate + EC2 auto-deploy (docker.sock)
+    └── eval-smoke.yml         # Automated Ruff + 27-test CI gate + EC2 auto-deploy (docker.sock)
 ```
 
 ---
@@ -182,7 +182,7 @@ Point your DuckDNS domain / reverse proxy to `http://localhost:8000/webhook` (or
 PRikshak separates testing into two tiers:
 
 1. **Tier 1 — Deterministic CI Eval Gate** ([tests/test_ci_gate.py](tests/test_ci_gate.py)):
-   **26 fast tests** run on every push via GitHub Actions with **zero LLM cost** — verifying HMAC signature validation, `@prikshak fix` trigger & bot-loop guards, `draft=True` enforcement, XML breakout escaping, secret redaction, `repo-mcp` path blocking & `get_symbol_refs`, sandbox Docker safety flags, Gemini → Groq router + cooldown, token-aware embedding batching, chunk deduplication, AST chunking, RRF math, diff-line mapping, and eval dataset integrity.
+   **27 fast tests** run on every push via GitHub Actions with **zero LLM cost** — verifying HMAC signature validation, `@prikshak fix` trigger & bot-loop guards, `draft=True` enforcement, XML breakout escaping, secret redaction, `repo-mcp` path blocking & `get_symbol_refs`, sandbox Docker safety flags, Gemini → Groq router + cooldown, token-aware embedding batching, chunk deduplication, AST chunking, RRF math, diff-line mapping, `/` redirect + 404 handling, and eval dataset integrity.
    ```bash
    pytest -v tests/test_ci_gate.py
    ruff check --ignore BLE001,S110,S112 app/ evals/ tests/

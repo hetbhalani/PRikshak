@@ -618,3 +618,32 @@ def test_fixer_agent_direct_instruction_mode(tmp_path):
 
     assert res["passed"] is True
     assert res["attempts"] == 1
+
+
+# Verify root redirects to /chat, /health stays 200, and unknown routes return themed 404 HTML while API stays JSON.
+def test_root_redirect_health_and_404_page():
+    from starlette.testclient import TestClient
+
+    from app import main
+
+    with (
+        patch.object(main, "init_db"),
+        patch.object(main, "create_pool", new=AsyncMock(return_value=AsyncMock(aclose=AsyncMock()))),
+        TestClient(main.app) as client,
+    ):
+        root_res = client.get("/", follow_redirects=False)
+        assert root_res.status_code == 307
+        assert root_res.headers["location"] == "/chat"
+
+        health_res = client.get("/health")
+        assert health_res.status_code == 200
+        assert health_res.json() == {"message": "server is running"}
+
+        html_404 = client.get("/does-not-exist")
+        assert html_404.status_code == 404
+        assert "text/html" in html_404.headers["content-type"]
+        assert "Page not found" in html_404.text
+
+        api_404 = client.get("/api/does-not-exist")
+        assert api_404.status_code == 404
+        assert "application/json" in api_404.headers["content-type"]

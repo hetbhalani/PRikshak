@@ -12,8 +12,9 @@ from arq import create_pool
 from arq.jobs import Job, JobStatus
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agents.chat_agent import run_repo_chat
 from app.db import get_repo_by_id, init_db, update_repo_index_status, upsert_repo
@@ -32,6 +33,7 @@ from app.worker import get_redis_settings
 load_dotenv()
 
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+STATIC_404_PATH = Path(__file__).resolve().parent / "static" / "404.html"
 
 
 class IndexRepoRequest(BaseModel):
@@ -117,8 +119,23 @@ async def lifespan(application: FastAPI):
 app = FastAPI(title="PRikshak", lifespan=lifespan)
 
 
+@app.exception_handler(StarletteHTTPException)
+async def custom_http_exception_handler(request: Request, exc: StarletteHTTPException):
+    path = request.url.path
+    if exc.status_code == status.HTTP_404_NOT_FOUND and not path.startswith("/api/") and path != "/webhook":
+        if STATIC_404_PATH.exists():
+            return FileResponse(STATIC_404_PATH, status_code=status.HTTP_404_NOT_FOUND)
+        return HTMLResponse("<h1>404 Not Found</h1>", status_code=status.HTTP_404_NOT_FOUND)
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 @app.get("/")
 async def home():
+    return RedirectResponse(url="/chat", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+
+
+@app.get("/health")
+async def health():
     return {"message": "server is running"}
 
 
