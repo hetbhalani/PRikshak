@@ -63,6 +63,20 @@ def test_secret_redaction():
     assert redacted.count("[REDACTED]") == 4
 
 
+# Verify secret redaction catches hyphenated/underscored OpenAI/Anthropic keys and Hugging Face tokens.
+def test_secret_redaction_modern_ai_keys():
+    text = (
+        "proj=sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd "
+        "ant=sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd "
+        "hf=hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    )
+    redacted = redact_secrets(text)
+    assert "sk-proj-" not in redacted
+    assert "sk-ant-" not in redacted
+    assert "hf_" not in redacted
+    assert redacted.count("[REDACTED]") == 3
+
+
 # Verify triage guardrails reject hallucinated labels and gate low-confidence outputs.
 def test_triage_guardrails():
     raw = TriageOutput(
