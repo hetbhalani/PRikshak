@@ -1,11 +1,14 @@
 import asyncio
 import json
+import re
 
 import psycopg
 from rank_bm25 import BM25Okapi
 
 from app.db import get_database_url
 from app.indexing.embeddings import embed_query
+
+_TOKEN_RE = re.compile(r"\w+")
 
 
 # Fetch all code chunks for a repository from the database.
@@ -35,16 +38,23 @@ def _fetch_all_chunks(repo_id: int) -> list[dict]:
     ]
 
 
+# Split text into lowercase words, keeping snake_case identifiers whole.
+def _tokenize(text: str) -> list[str]:
+    return _TOKEN_RE.findall(text.lower())
+
+
 # Run BM25 keyword search over code chunks and return ranked chunk IDs with scores.
 def _bm25_search(chunks: list[dict], query: str, top_k: int = 10) -> list[tuple[int, float]]:
     if not chunks:
         return []
 
     # Tokenize each chunk's content by splitting on whitespace and punctuation.
-    tokenized_corpus = [c["content"].lower().split() for c in chunks]
+    tokenized_corpus = [_tokenize(c["content"]) for c in chunks]
+    if not any(tokenized_corpus):
+        return []
     bm25 = BM25Okapi(tokenized_corpus)
 
-    tokenized_query = query.lower().split()
+    tokenized_query = _tokenize(query)
     scores = bm25.get_scores(tokenized_query)
 
     # Pair chunk IDs with scores and sort descending.
