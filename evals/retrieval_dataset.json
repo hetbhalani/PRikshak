@@ -1,0 +1,14 @@
+[
+  {"question": "How does verify_github_signature work?", "path": "app/security.py", "symbol": "verify_github_signature"},
+  {"question": "What does redact_secrets do?", "path": "app/agents/guardrails.py", "symbol": "redact_secrets"},
+  {"question": "Where is sanitize_untrusted defined?", "path": "app/agents/guardrails.py", "symbol": "sanitize_untrusted"},
+  {"question": "How does hybrid_search combine results?", "path": "app/indexing/search.py", "symbol": "hybrid_search"},
+  {"question": "What does chunk_python_file return?", "path": "app/indexing/chunker.py", "symbol": "chunk_python_file"},
+  {"question": "How does embed_query call Gemini?", "path": "app/indexing/embeddings.py", "symbol": "embed_query"},
+  {"question": "What does get_symbol_refs do?", "path": "app/mcp/repo_server.py", "symbol": "get_symbol_refs"},
+  {"question": "What does get_style_rules read?", "path": "app/mcp/repo_server.py", "symbol": "get_style_rules"},
+  {"question": "How does generate_structured fall back to Groq?", "path": "app/agents/llm.py", "symbol": "generate_structured"},
+  {"question": "What does validate_triage_output check?", "path": "app/agents/guardrails.py", "symbol": "validate_triage_output"},
+  {"question": "How does run_repo_chat run the workflow?", "path": "app/agents/chat_agent.py", "symbol": "run_repo_chat"},
+  {"question": "What does search_similar return?", "path": "app/mcp/issues_server.py", "symbol": "search_similar"}
+]

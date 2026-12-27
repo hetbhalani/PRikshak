@@ -20,10 +20,11 @@ from app.agents.review_agent import _extract_valid_diff_lines
 from app.github import parse_github_repo_url
 from app.indexing.chunker import chunk_python_file
 from app.indexing.indexer import _filter_python_files
-from app.indexing.search import _reciprocal_rank_fusion
+from app.indexing.search import _bm25_search, _reciprocal_rank_fusion
 from app.main import STATIC_INDEX_PATH, app, classify_event
 from app.mcp.issues_server import get_repo_stats, list_recent_issues
 from app.security import verify_github_signature
+from evals.run_retrieval_eval import run_retrieval_eval
 
 
 # Verify constant-time HMAC-SHA256 webhook signature checks.
@@ -138,6 +139,28 @@ def test_reciprocal_rank_fusion():
     vec = [(20, 0.9), (40, 0.8), (10, 0.7)]
     fused = _reciprocal_rank_fusion(bm25, vec, k=60)
     assert set(fused[:2]) == {10, 20}
+
+
+# Verify BM25 matches a symbol name that is followed by punctuation in code.
+def test_bm25_matches_symbol_names():
+    chunks = [
+        {"id": 1, "content": "def load_config(path):\n    return path"},
+        {"id": 2, "content": "def redact_secrets(text):\n    return text"},
+        {"id": 3, "content": "def open_issue(title):\n    return title"},
+    ]
+    top_id, top_score = _bm25_search(chunks, "What does redact_secrets do?", top_k=1)[0]
+    assert top_id == 2
+    assert top_score > 0
+
+
+# Verify BM25 returns nothing instead of crashing when no chunk has a word.
+def test_bm25_handles_chunks_without_words():
+    assert _bm25_search([{"id": 1, "content": "..."}], "anything") == []
+
+
+# Gate BM25 retrieval quality on questions about PRikshak's own code.
+def test_bm25_retrieval_quality():
+    assert run_retrieval_eval()["hit_rate"] >= 0.9
 
 
 # Verify diff line parser maps commentable new-file line numbers accurately.

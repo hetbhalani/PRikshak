@@ -123,11 +123,13 @@ PRikshak/
 │   └── static/index.html      # Minimal dark /chat UI (4-step stepper, shimmer, markdown)
 ├── evals/
 │   ├── dataset.json           # 40-case benchmark (20 issues incl. injections + 20 PR diffs)
-│   └── run_eval.py            # Config A (Baseline) vs Config B (PRikshak) evaluator
+│   ├── run_eval.py            # Config A (Baseline) vs Config B (PRikshak) evaluator
+│   ├── retrieval_dataset.json # 12 code questions with the function that answers each
+│   └── run_retrieval_eval.py  # BM25 hit rate & MRR, scored with OpenAgent Eval
 ├── tests/
-│   └── test_ci_gate.py        # 27 deterministic Tier 1 CI tests ($0, zero LLM calls)
+│   └── test_ci_gate.py        # 30 deterministic Tier 1 CI tests ($0, zero LLM calls)
 └── .github/workflows/
-    └── eval-smoke.yml         # Automated Ruff + 27-test CI gate + EC2 auto-deploy (docker.sock)
+    └── eval-smoke.yml         # Automated Ruff + 30-test CI gate + EC2 auto-deploy (docker.sock)
 ```
 
 ---
@@ -182,10 +184,15 @@ Point your DuckDNS domain / reverse proxy to `http://localhost:8000/webhook` (or
 PRikshak separates testing into two tiers:
 
 1. **Tier 1 — Deterministic CI Eval Gate** ([tests/test_ci_gate.py](tests/test_ci_gate.py)):
-   **27 fast tests** run on every push via GitHub Actions with **zero LLM cost** — verifying HMAC signature validation, `@prikshak fix` trigger & bot-loop guards, `draft=True` enforcement, XML breakout escaping, secret redaction, `repo-mcp` path blocking & `get_symbol_refs`, sandbox Docker safety flags, Gemini → Groq router + cooldown, token-aware embedding batching, chunk deduplication, AST chunking, RRF math, diff-line mapping, `/` redirect + 404 handling, and eval dataset integrity.
+   **30 fast tests** run on every push via GitHub Actions with **zero LLM cost** — verifying HMAC signature validation, `@prikshak fix` trigger & bot-loop guards, `draft=True` enforcement, XML breakout escaping, secret redaction, `repo-mcp` path blocking & `get_symbol_refs`, sandbox Docker safety flags, Gemini → Groq router + cooldown, token-aware embedding batching, chunk deduplication, AST chunking, RRF math, BM25 retrieval quality, diff-line mapping, `/` redirect + 404 handling, and eval dataset integrity.
    ```bash
    pytest -v tests/test_ci_gate.py
    ruff check --ignore BLE001,S110,S112 app/ evals/ tests/
+   ```
+
+   The gate also checks code search: 12 questions about PRikshak's own functions, scored with [OpenAgent Eval](https://github.com/OpenAgentHQ/openagent-eval). It fails if BM25 finds the right chunk in the top 5 for fewer than 90% of them. It covers BM25 only, not pgvector. To see the scores:
+   ```bash
+   python -m evals.run_retrieval_eval
    ```
 
 2. **Tier 2 — 40-Case Benchmark Eval** ([evals/run_eval.py](evals/run_eval.py)):

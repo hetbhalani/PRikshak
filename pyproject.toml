@@ -31,6 +31,7 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.7.0",
+    "openagent-eval>=1.1.1",
 ]
 
 [tool.hatch.build.targets.wheel]
